@@ -22,4 +22,20 @@ class PasswordUpdateRequest extends FormRequest
             'password' => $this->passwordRules(),
         ];
     }
+
+    /**
+     * Pesan validasi berbahasa Indonesia yang jelas untuk form ubah password.
+     *
+     * @return array<string, string>
+     */
+    public function messages(): array
+    {
+        return [
+            'current_password.required' => 'Password saat ini wajib diisi.',
+            'current_password.current_password' => 'Password saat ini tidak sesuai.',
+            'password.required' => 'Password baru wajib diisi.',
+            'password.min' => 'Password baru minimal :min karakter.',
+            'password.confirmed' => 'Konfirmasi password baru tidak cocok.',
+        ];
+    }
 }

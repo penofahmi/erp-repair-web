@@ -1,7 +1,6 @@
-import { Form, Head } from '@inertiajs/react';
-import { ShieldCheck } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import SecurityController from '@/actions/App/Http/Controllers/Settings/SecurityController';
+import { Form, Head, useForm } from '@inertiajs/react';
+import { CheckCircle2, Loader2, ShieldCheck } from 'lucide-react';
+import { type FormEventHandler, useEffect, useRef, useState } from 'react';
 import TwoFactorRecoveryCodes from '@/components/dashboard/two-factor-recovery-codes';
 import TwoFactorSetupModal from '@/components/dashboard/two-factor-setup-modal';
 import Heading from '@/components/ui/heading';
@@ -26,6 +25,42 @@ export default function Security({
 }: Props) {
     const passwordInput = useRef<HTMLInputElement>(null);
     const currentPasswordInput = useRef<HTMLInputElement>(null);
+
+    const {
+        data,
+        setData,
+        put,
+        errors: passwordErrors,
+        processing: updatingPassword,
+        recentlySuccessful,
+        reset,
+    } = useForm({
+        current_password: '',
+        password: '',
+        password_confirmation: '',
+    });
+
+    const handleUpdatePassword: FormEventHandler = (e) => {
+        e.preventDefault();
+
+        put('/settings/password', {
+            preserveScroll: true,
+            onSuccess: () => {
+                reset();
+            },
+            onError: (errs) => {
+                if (errs.password) {
+                    reset('password', 'password_confirmation');
+                    passwordInput.current?.focus();
+                }
+
+                if (errs.current_password) {
+                    reset('current_password');
+                    currentPasswordInput.current?.focus();
+                }
+            },
+        });
+    };
 
     const {
         qrCodeSvg,
@@ -55,98 +90,93 @@ export default function Security({
 
             <h1 className="sr-only">Pengaturan Keamanan</h1>
 
-            <div className="space-y-6 max-w-xl">
+            <div className="max-w-xl space-y-6">
                 <Heading
                     variant="small"
-                    title="Update password"
-                    description="Update password akun Anda untuk menjaga keamanan akun"
+                    title="Update Password"
+                    description="Perbarui password akun Anda secara berkala (minimal 8 karakter) untuk menjaga keamanan akun."
                 />
 
-                <Form
-                    {...SecurityController.update.form()}
-                    options={{
-                        preserveScroll: true,
-                    }}
-                    resetOnError={[
-                        'password',
-                        'password_confirmation',
-                        'current_password',
-                    ]}
-                    resetOnSuccess
-                    onError={(errors) => {
-                        if (errors.password) {
-                            passwordInput.current?.focus();
-                        }
+                <form onSubmit={handleUpdatePassword} className="space-y-5">
+                    <div className="grid gap-2">
+                        <Label htmlFor="current_password">
+                            Password saat ini
+                        </Label>
 
-                        if (errors.current_password) {
-                            currentPasswordInput.current?.focus();
-                        }
-                    }}
-                    className="space-y-6"
-                >
-                    {({ errors, processing }) => (
-                        <>
-                            <div className="grid gap-2">
-                                <Label htmlFor="current_password">
-                                    Password saat ini
-                                </Label>
+                        <PasswordInput
+                            id="current_password"
+                            ref={currentPasswordInput}
+                            name="current_password"
+                            value={data.current_password}
+                            onChange={(e) => setData('current_password', e.target.value)}
+                            className="mt-1 block w-full"
+                            autoComplete="current-password"
+                            placeholder="Masukkan password saat ini"
+                            required
+                        />
 
-                                <PasswordInput
-                                    id="current_password"
-                                    ref={currentPasswordInput}
-                                    name="current_password"
-                                    className="mt-1 block w-full"
-                                    autoComplete="current-password"
-                                    placeholder="Password saat ini"
-                                />
+                        <InputError message={passwordErrors.current_password} />
+                    </div>
 
-                                <InputError message={errors.current_password} />
-                            </div>
+                    <div className="grid gap-2">
+                        <Label htmlFor="password">Password baru</Label>
 
-                            <div className="grid gap-2">
-                                <Label htmlFor="password">Password baru</Label>
+                        <PasswordInput
+                            id="password"
+                            ref={passwordInput}
+                            name="password"
+                            value={data.password}
+                            onChange={(e) => setData('password', e.target.value)}
+                            className="mt-1 block w-full"
+                            autoComplete="new-password"
+                            placeholder="Minimal 8 karakter"
+                            minLength={8}
+                            required
+                        />
 
-                                <PasswordInput
-                                    id="password"
-                                    ref={passwordInput}
-                                    name="password"
-                                    className="mt-1 block w-full"
-                                    autoComplete="new-password"
-                                    placeholder="Password baru"
-                                />
+                        <InputError message={passwordErrors.password} />
+                    </div>
 
-                                <InputError message={errors.password} />
-                            </div>
+                    <div className="grid gap-2">
+                        <Label htmlFor="password_confirmation">
+                            Konfirmasi password baru
+                        </Label>
 
-                            <div className="grid gap-2">
-                                <Label htmlFor="password_confirmation">
-                                    Konfirmasi password
-                                </Label>
+                        <PasswordInput
+                            id="password_confirmation"
+                            name="password_confirmation"
+                            value={data.password_confirmation}
+                            onChange={(e) => setData('password_confirmation', e.target.value)}
+                            className="mt-1 block w-full"
+                            autoComplete="new-password"
+                            placeholder="Ulangi password baru"
+                            minLength={8}
+                            required
+                        />
 
-                                <PasswordInput
-                                    id="password_confirmation"
-                                    name="password_confirmation"
-                                    className="mt-1 block w-full"
-                                    autoComplete="new-password"
-                                    placeholder="Konfirmasi password"
-                                />
+                        <InputError message={passwordErrors.password_confirmation} />
+                    </div>
 
-                                <InputError
-                                    message={errors.password_confirmation}
-                                />
-                            </div>
+                    <div className="flex items-center gap-4">
+                        <Button
+                            type="submit"
+                            disabled={updatingPassword}
+                            data-test="update-password-button"
+                        >
+                            {updatingPassword && (
+                                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                            )}
+                            {updatingPassword ? 'Menyimpan...' : 'Simpan Password'}
+                        </Button>
 
-                            <div className="flex items-center gap-4">
-                                <Button
-                                    disabled={processing}
-                                    data-test="update-password-button"
-                                >
-                                    Simpan password
-                                </Button>
-                            </div>
-                        </>
-                    )}
-                </Form>
+                        {recentlySuccessful && (
+                            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-600 dark:text-emerald-400">
+                                <CheckCircle2 className="h-4 w-4" />
+                                Password berhasil diperbarui.
+                            </span>
+                        )}
+                    </div>
+                </form>
             </div>
 
             {canManageTwoFactor && (

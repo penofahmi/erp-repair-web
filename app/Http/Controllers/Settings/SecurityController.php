@@ -50,8 +50,12 @@ class SecurityController extends Controller implements HasMiddleware
     public function update(PasswordUpdateRequest $request): RedirectResponse
     {
         $request->user()->update([
-            'password' => $request->password,
+            'password' => $request->validated('password'),
         ]);
+
+        // Segarkan waktu konfirmasi password agar redirect kembali ke /settings/security
+        // tidak terpental ke halaman confirm-password jika sesi konfirmasi 3 jam habis.
+        $request->session()->put('auth.password_confirmed_at', time());
 
         Inertia::flash('toast', ['type' => 'success', 'message' => __('Password berhasil diubah.')]);
 

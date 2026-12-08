@@ -310,7 +310,7 @@ class PegawaiController extends Controller
         if ($pegawai->id === auth()->id()) {
             Inertia::flash('toast', [
                 'type' => 'error',
-                'message' => 'Untuk keamanan, ganti password akun Anda sendiri melalui menu Pengaturan Profil.',
+                'message' => 'Untuk keamanan, ganti password akun Anda sendiri melalui menu Pengaturan → Keamanan.',
             ]);
 
             return back();
