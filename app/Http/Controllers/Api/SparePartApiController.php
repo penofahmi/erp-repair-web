@@ -17,7 +17,7 @@ class SparePartApiController extends Controller
         $search = trim((string) $request->query('q', ''));
 
         $columns = ['id', 'sku', 'name', 'selling_price', 'stock', 'is_always_indent'];
-        if (auth()->user()?->hasAnyRole(['administrator', 'pegawai'])) {
+        if (auth()->user()?->can('inventory.view_cost_price')) {
             $columns[] = 'purchase_price';
         }
 

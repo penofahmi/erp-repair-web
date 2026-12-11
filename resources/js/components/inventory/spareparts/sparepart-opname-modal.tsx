@@ -78,7 +78,7 @@ export function SparepartOpnameModal({
                     <DialogHeader>
                         <DialogTitle className="flex items-center gap-2">
                             <SlidersHorizontal className="h-4 w-4 text-primary" />
-                            Penyesuaian Stok (Stock Opname)
+                            Penyesuaian Stok
                         </DialogTitle>
                         <DialogDescription>
                             Sesuaikan jumlah fisik <strong>{part.name}</strong> tanpa mencatat transaksi belanja supplier.

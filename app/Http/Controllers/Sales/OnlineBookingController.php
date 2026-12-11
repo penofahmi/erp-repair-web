@@ -3,9 +3,9 @@
 namespace App\Http\Controllers\Sales;
 
 use App\Enums\BookingStatus;
-use App\Enums\ProductStatus;
 use App\Enums\TransactionCategory;
 use App\Enums\TransactionType;
+use App\Enums\WarrantyStatus;
 use App\Events\OnlineBookingBroadcast;
 use App\Http\Controllers\Controller;
 use App\Models\Customer;
@@ -13,13 +13,16 @@ use App\Models\OnlineBooking;
 use App\Models\PosTransaction;
 use App\Models\PosTransactionItem;
 use App\Models\Product;
+use App\Models\ProductVariant;
 use App\Models\Transaction;
+use App\Models\Warranty;
 use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -51,6 +54,7 @@ class OnlineBookingController extends Controller
     {
         $query = OnlineBooking::with([
             'product' => fn ($q) => $q->withTrashed(),
+            'productVariant:id,product_id,label,processor,ram,storage,vga,selling_price',
         ]);
 
         if ($search = trim((string) $request->input('search', ''))) {
@@ -101,9 +105,11 @@ class OnlineBookingController extends Controller
                         : '-',
                     'product' => $item->product ? [
                         'id' => $item->product->id,
-                        'name' => $item->product->name,
+                        'name' => $item->productVariant
+                            ? "{$item->product->name} ({$item->productVariant->displayLabel()})"
+                            : $item->product->name,
                         'brand' => $item->product->brand,
-                        'selling_price' => (string) $item->product->selling_price,
+                        'selling_price' => (string) ($item->productVariant?->selling_price ?? $item->product->selling_price),
                         'status' => $item->product->status->value,
                         'image_path' => $item->product->image_path,
                     ] : null,
@@ -117,7 +123,7 @@ class OnlineBookingController extends Controller
             'cancelled_count' => OnlineBooking::where('status', BookingStatus::CANCELLED->value)->count(),
         ];
 
-        return Inertia::render('sales/online-booking/list', [
+        return Inertia::render('sales/online-booking/index', [
             'bookings' => $bookings,
             'summary' => $summary,
             'filters' => [
@@ -160,54 +166,99 @@ class OnlineBookingController extends Controller
             $message = '';
 
             DB::transaction(function () use ($onlineBooking, $targetStatus, $validated, &$message) {
-                $product = $onlineBooking->product_id
-                    ? Product::lockForUpdate()->find($onlineBooking->product_id)
+                $lockedBooking = OnlineBooking::whereKey($onlineBooking->id)->lockForUpdate()->firstOrFail();
+                $lockedStatus = $lockedBooking->status instanceof BookingStatus
+                    ? $lockedBooking->status->value
+                    : (string) $lockedBooking->status;
+
+                if (in_array($lockedStatus, [BookingStatus::SUCCESS->value, BookingStatus::CANCELLED->value], true)) {
+                    throw new \RuntimeException('Pesanan ini sudah selesai/dibatalkan dan tidak dapat diubah lagi.');
+                }
+
+                $product = $lockedBooking->product_id
+                    ? Product::lockForUpdate()->find($lockedBooking->product_id)
                     : null;
 
+                $variant = null;
+                if ($product) {
+                    if ($lockedBooking->product_variant_id) {
+                        $variant = ProductVariant::where('product_id', $product->id)
+                            ->lockForUpdate()
+                            ->find($lockedBooking->product_variant_id);
+                    }
+                    if (! $variant) {
+                        $variant = $product->variants()
+                            ->orderByDesc('booked_qty')
+                            ->orderBy('sort_order')
+                            ->lockForUpdate()
+                            ->first() ?? $product->ensureDefaultVariant();
+                    }
+                }
+
                 if ($targetStatus === BookingStatus::CONFIRMED->value) {
-                    $onlineBooking->update([
+                    if (! $product || ! $variant) {
+                        throw new \RuntimeException('Produk terkait sudah dihapus atau tidak ditemukan sehingga booking tidak dapat dikonfirmasi.');
+                    }
+
+                    if ($variant->booked_qty === 0 && $variant->stock_qty === 0) {
+                        throw new \RuntimeException("Produk {$product->name} sudah berstatus Terjual (Sold) sehingga booking tidak dapat dikonfirmasi.");
+                    }
+
+                    $lockedBooking->update([
                         'status' => BookingStatus::CONFIRMED,
-                        // Perpanjang 24 jam lagi setelah dikonfirmasi admin
                         'expires_at' => now()->addHours(24),
                     ]);
 
-                    if ($product && $product->status === ProductStatus::READY) {
-                        $product->update(['status' => ProductStatus::BOOKED]);
+                    if ($variant->booked_qty === 0 && $variant->stock_qty > 0) {
+                        $variant->decrement('stock_qty', 1);
+                        $variant->increment('booked_qty', 1);
                     }
+                    $product->syncFromVariants();
 
-                    $message = "Booking {$onlineBooking->booking_number} berhasil dikonfirmasi.";
+                    $message = "Booking {$lockedBooking->booking_number} berhasil dikonfirmasi.";
                 } elseif ($targetStatus === BookingStatus::CANCELLED->value) {
-                    $onlineBooking->update(['status' => BookingStatus::CANCELLED]);
+                    $lockedBooking->update(['status' => BookingStatus::CANCELLED]);
 
-                    // Kembalikan unit ke katalog Ready agar bisa dibeli pelanggan lain
-                    if ($product && $product->status === ProductStatus::BOOKED) {
-                        $product->update(['status' => ProductStatus::READY]);
+                    if ($product && $variant) {
+                        if ($variant->booked_qty > 0) {
+                            $variant->decrement('booked_qty', 1);
+                            $variant->increment('stock_qty', 1);
+                        }
+                        $product->syncFromVariants();
                     }
 
-                    $message = "Booking {$onlineBooking->booking_number} dibatalkan dan status laptop dikembalikan ke Tersedia (Ready).";
+                    $message = "Booking {$lockedBooking->booking_number} dibatalkan dan stok unit dikembalikan ke Tersedia.";
                 } elseif ($targetStatus === BookingStatus::SUCCESS->value) {
-                    if (! $product) {
+                    if (! $product || ! $variant) {
                         throw new \RuntimeException('Produk terkait tidak ditemukan.');
                     }
 
-                    if ($product->status === ProductStatus::SOLD) {
+                    if ($variant->booked_qty === 0 && $variant->stock_qty === 0) {
                         throw new \RuntimeException("Produk {$product->name} sudah berstatus Terjual (Sold).");
                     }
 
-                    $sellingPrice = (float) $product->selling_price;
-                    $discount = min($sellingPrice, (float) ($validated['discount'] ?? 0));
-                    $finalAmount = max(0, $sellingPrice - $discount);
+                    $sellingPrice = (float) $variant->selling_price;
+                    $discount = (float) ($validated['discount'] ?? 0);
+                    if ($discount > $sellingPrice) {
+                        throw ValidationException::withMessages([
+                            'discount' => 'Nominal diskon tidak boleh melebihi harga jual produk.',
+                        ]);
+                    }
+                    $finalAmount = max(0.0, $sellingPrice - $discount);
                     $paymentMethod = $validated['payment_method'] ?? 'cash';
 
-                    $normalizedPhone = $this->normalizePhone($onlineBooking->customer_phone);
+                    $normalizedPhone = $this->normalizePhone($lockedBooking->customer_phone);
                     $customer = $normalizedPhone !== ''
                         ? Customer::firstOrCreate(
                             ['phone' => $normalizedPhone],
-                            ['name' => $onlineBooking->customer_name]
+                            ['name' => $lockedBooking->customer_name]
                         )
                         : null;
 
                     $invoiceNumber = 'INV-'.date('Ymd').'-'.strtoupper(Str::random(5));
+                    $displayUnitName = $product->variants()->count() > 1
+                        ? "{$product->name} ({$variant->displayLabel()})"
+                        : $product->name;
 
                     $pos = PosTransaction::create([
                         'invoice_number' => $invoiceNumber,
@@ -223,26 +274,69 @@ class OnlineBookingController extends Controller
                     PosTransactionItem::create([
                         'pos_transaction_id' => $pos->id,
                         'product_id' => $product->id,
+                        'product_variant_id' => $variant->id,
                         'quantity' => 1,
                         'price' => $sellingPrice,
                         'subtotal' => $sellingPrice,
                     ]);
 
-                    Transaction::create([
-                        'pos_transaction_id' => $pos->id,
-                        'user_id' => auth()->id(),
-                        'type' => TransactionType::INCOME,
-                        'category' => TransactionCategory::POS_RETAIL,
-                        'amount' => $finalAmount,
-                        'payment_method' => $paymentMethod,
-                        'notes' => "Penjualan Booking Online ({$onlineBooking->booking_number} / {$invoiceNumber}) - {$product->name}",
-                        'transaction_date' => now(),
-                    ]);
+                    if ($finalAmount > 0) {
+                        Transaction::create([
+                            'pos_transaction_id' => $pos->id,
+                            'user_id' => auth()->id(),
+                            'type' => TransactionType::INCOME,
+                            'category' => TransactionCategory::POS_RETAIL,
+                            'amount' => $finalAmount,
+                            'payment_method' => $paymentMethod,
+                            'notes' => "Penjualan Booking Online ({$lockedBooking->booking_number} / {$invoiceNumber}) - {$displayUnitName}",
+                            'transaction_date' => now(),
+                        ]);
+                    }
 
-                    $product->update(['status' => ProductStatus::SOLD]);
-                    $onlineBooking->update(['status' => BookingStatus::SUCCESS]);
+                    if ((int) ($product->warranty_days ?? 0) > 0) {
+                        $prefix = 'GAR-'.now()->format('Ymd').'-';
+                        $lastWarranty = Warranty::where('warranty_code', 'like', $prefix.'%')
+                            ->orderBy('warranty_code', 'desc')
+                            ->lockForUpdate()
+                            ->first();
 
-                    $message = "Penjualan booking {$onlineBooking->booking_number} selesai ({$invoiceNumber}) dan masuk ke Arus Kas!";
+                        $nextSeq = $lastWarranty ? (int) substr($lastWarranty->warranty_code, -3) + 1 : 1;
+                        $warrantyCode = $prefix.str_pad((string) $nextSeq, 3, '0', STR_PAD_LEFT);
+
+                        Warranty::create([
+                            'pos_transaction_id' => $pos->id,
+                            'warranty_code' => $warrantyCode,
+                            'start_date' => now(),
+                            'end_date' => now()->addDays((int) $product->warranty_days),
+                            'status' => WarrantyStatus::ACTIVE,
+                            'notes' => "Garansi Penjualan Booking Online ({$invoiceNumber}) - {$displayUnitName}",
+                        ]);
+                    }
+
+                    if ($variant->booked_qty > 0) {
+                        $variant->decrement('booked_qty', 1);
+                    } elseif ($variant->stock_qty > 0) {
+                        $variant->decrement('stock_qty', 1);
+                    }
+                    $variant->increment('sold_qty', 1);
+                    $product->syncFromVariants();
+
+                    $lockedBooking->update(['status' => BookingStatus::SUCCESS]);
+
+                    // Batalkan booking aktif lain pada varian ini hanya bila stok booked & ready varian benar-benar habis
+                    $freshVariant = $variant->fresh();
+                    if ($freshVariant && $freshVariant->stock_qty === 0 && $freshVariant->booked_qty === 0) {
+                        OnlineBooking::where('product_id', $product->id)
+                            ->where(function ($q) use ($freshVariant) {
+                                $q->where('product_variant_id', $freshVariant->id)
+                                    ->orWhereNull('product_variant_id');
+                            })
+                            ->where('id', '!=', $lockedBooking->id)
+                            ->whereIn('status', [BookingStatus::PENDING->value, BookingStatus::CONFIRMED->value])
+                            ->update(['status' => BookingStatus::CANCELLED]);
+                    }
+
+                    $message = "Penjualan booking {$lockedBooking->booking_number} selesai ({$invoiceNumber}) dan masuk ke Arus Kas!";
                 }
             });
 
@@ -261,10 +355,18 @@ class OnlineBookingController extends Controller
                 'type' => 'success',
                 'message' => $message,
             ]);
-        } catch (\Exception $e) {
+        } catch (ValidationException $e) {
+            throw $e;
+        } catch (\RuntimeException $e) {
             Inertia::flash('toast', [
                 'type' => 'error',
                 'message' => $e->getMessage(),
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('Gagal memperbarui status booking online: '.$e->getMessage());
+            Inertia::flash('toast', [
+                'type' => 'error',
+                'message' => 'Terjadi kesalahan saat memproses status booking. Silakan coba lagi.',
             ]);
         }
 

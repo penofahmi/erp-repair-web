@@ -4,6 +4,7 @@ import { Calendar, Loader2, Save, UserCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import InputError from '@/components/ui/input-error';
 import { Label } from '@/components/ui/label';
 import {
     Select,
@@ -83,7 +84,7 @@ export function ServiceDetailForm({ service, technicians = [] }: ServiceDetailFo
     });
 
     const formatRupiah = (angka: string | number | null | undefined) => {
-        if (!angka) return '';
+        if (angka === null || angka === undefined || angka === '') return '0';
         return new Intl.NumberFormat('id-ID').format(Number(angka));
     };
 
@@ -454,6 +455,7 @@ export function ServiceDetailForm({ service, technicians = [] }: ServiceDetailFo
                                             )}
                                         </p>
                                     )}
+                                    <InputError message={errors.down_payment || errors.status || errors.refund_amount || errors.final_cost || errors.estimated_cost} />
                                 </div>
 
                                 <div className="space-y-1.5">

@@ -58,15 +58,63 @@ class WaGateway
         });
     }
 
+    protected static function normalizePhone(string $phone): string
+    {
+        $digits = preg_replace('/\D+/', '', $phone) ?? '';
+        if ($digits === '') {
+            return trim($phone);
+        }
+        if (str_starts_with($digits, '0')) {
+            return '62'.substr($digits, 1);
+        }
+        if (str_starts_with($digits, '8')) {
+            return '62'.$digits;
+        }
+
+        return $digits;
+    }
+
+    protected static function recordOutboundChatLog(array $attributes): void
+    {
+        $waMessageId = isset($attributes['wa_message_id']) && is_string($attributes['wa_message_id']) && trim($attributes['wa_message_id']) !== ''
+            ? trim($attributes['wa_message_id'])
+            : null;
+        $attributes['wa_message_id'] = $waMessageId;
+
+        try {
+            if ($waMessageId !== null) {
+                $existing = ChatLog::where('wa_message_id', $waMessageId)->first();
+                if ($existing) {
+                    $existing->update([
+                        'service_order_id' => $attributes['service_order_id'] ?? $existing->service_order_id,
+                        'sender_name' => $attributes['sender_name'] ?? $existing->sender_name,
+                        'resolved_by' => $attributes['resolved_by'] ?? $existing->resolved_by,
+                        'handling_status' => $attributes['handling_status'] ?? $existing->handling_status,
+                    ]);
+
+                    return;
+                }
+            }
+
+            ChatLog::create($attributes);
+        } catch (\Throwable $e) {
+            Log::warning('Baileys API - Pesan terkirim tetapi gagal mencatat ChatLog: '.$e->getMessage(), [
+                'phone' => $attributes['phone'] ?? null,
+                'wa_message_id' => $waMessageId,
+            ]);
+        }
+    }
+
     public static function sendDocument(string $phone, string $caption, string $pdfUrl, string $filename, ?int $serviceOrderId = null, string $intent = 'notification'): bool
     {
         $endpoint = self::getBaseUrl().'/send-document';
+        $normalizedPhone = self::normalizePhone($phone);
 
         try {
             $response = Http::withHeaders(['X-Token' => self::getToken()])
                 ->timeout(20)
                 ->post($endpoint, [
-                    'phone' => $phone,
+                    'phone' => $normalizedPhone,
                     'caption' => $caption,
                     'document' => $pdfUrl,
                     'filename' => $filename,
@@ -82,9 +130,9 @@ class WaGateway
                     return false;
                 }
 
-                ChatLog::create([
+                self::recordOutboundChatLog([
                     'service_order_id' => $serviceOrderId,
-                    'phone' => $phone,
+                    'phone' => $normalizedPhone,
                     'wa_message_id' => $data['messageId'] ?? null,
                     'sender_name' => 'System',
                     'message_type' => 'document',
@@ -206,7 +254,7 @@ class WaGateway
         $deviceName = trim(($order->device?->brand ?? '').' '.($order->device?->model ?? '')) ?: 'Perangkat';
         $formattedCost = 'Rp '.number_format((float) ($order->estimated_cost ?? 0), 0, ',', '.');
         $notesBlock = trim((string) ($order->technician_notes ?? '')) !== ''
-            ? "\nCatatan teknisi: *".trim((string) $order->technician_notes)."*"
+            ? "\nCatatan teknisi: *".trim((string) $order->technician_notes).'*'
             : '';
 
         $message = "Halo Kak *{$customerName}*,\n\n"
@@ -219,12 +267,13 @@ class WaGateway
     public static function sendMessage(string $phone, string $message, ?int $serviceOrderId = null, string $intent = 'notification', string $senderName = 'System', string $resolvedBy = 'system'): bool
     {
         $endpoint = self::getBaseUrl().'/send-message';
+        $normalizedPhone = self::normalizePhone($phone);
 
         try {
             $response = Http::withHeaders(['X-Token' => self::getToken()])
                 ->timeout(15)
                 ->post($endpoint, [
-                    'phone' => $phone,
+                    'phone' => $normalizedPhone,
                     'message' => $message,
                 ]);
 
@@ -238,9 +287,9 @@ class WaGateway
                     return false;
                 }
 
-                ChatLog::create([
+                self::recordOutboundChatLog([
                     'service_order_id' => $serviceOrderId,
-                    'phone' => $phone,
+                    'phone' => $normalizedPhone,
                     'wa_message_id' => $data['messageId'] ?? null,
                     'sender_name' => $senderName,
                     'message_type' => 'text',

@@ -2,7 +2,6 @@
 
 namespace App\Providers;
 
-use Illuminate\Auth\Events\Registered;
 use Illuminate\Auth\Listeners\SendEmailVerificationNotification;
 use Illuminate\Foundation\Support\Providers\EventServiceProvider as ServiceProvider;
 
@@ -12,9 +11,7 @@ class EventServiceProvider extends ServiceProvider
      * Mendaftarkan Event dan Listener
      */
     protected $listen = [
-        Registered::class => [
-            SendEmailVerificationNotification::class,
-        ],
+        // Laravel 13 sudah mendaftarkan SendEmailVerificationNotification secara otomatis
     ];
 
     /**
@@ -31,5 +28,13 @@ class EventServiceProvider extends ServiceProvider
     public function shouldDiscoverEvents(): bool
     {
         return false;
+    }
+
+    /**
+     * Cegah pendaftaran ganda SendEmailVerificationNotification (sudah didaftarkan oleh framework).
+     */
+    protected function configureEmailVerification(): void
+    {
+        //
     }
 }

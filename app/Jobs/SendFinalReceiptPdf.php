@@ -40,12 +40,10 @@ class SendFinalReceiptPdf implements ShouldQueue
             // 3. KIRIM WA (JIKA DIIZINKAN)
             if ($this->sendWa) {
                 $baseUrl = rtrim($this->appBaseUrl ?: (string) config('app.url'), '/');
-                $relativeUrl = Storage::url($folderPath.$fileName);
-                $publicPdfUrl = str_starts_with($relativeUrl, 'http://') || str_starts_with($relativeUrl, 'https://')
-                    ? $relativeUrl
-                    : $baseUrl.'/'.ltrim($relativeUrl, '/');
+                $publicPdfUrl = $baseUrl.'/storage/'.ltrim($folderPath.$fileName, '/');
 
-                $phone = $this->serviceOrder->customer?->phone;
+                $customer = $this->serviceOrder->customer()->withTrashed()->first();
+                $phone = $customer?->phone;
                 if (! $phone) {
                     Log::warning("Nomor WA pelanggan kosong untuk {$this->serviceOrder->order_number}; pengiriman WA dibatalkan.");
 
@@ -77,9 +75,10 @@ class SendFinalReceiptPdf implements ShouldQueue
         } catch (\Throwable $e) {
             Log::error("Gagal membuat/mengirim Nota Lunas PDF untuk {$this->serviceOrder->order_number}: ".$e->getMessage());
 
-            if ($this->sendWa && $this->serviceOrder->customer?->phone) {
+            $fallbackPhone = $this->serviceOrder->customer()->withTrashed()->value('phone');
+            if ($this->sendWa && $fallbackPhone) {
                 WaGateway::sendMessage(
-                    $this->serviceOrder->customer->phone,
+                    $fallbackPhone,
                     $this->waMessage,
                     $this->serviceOrder->id,
                     'send_warranty',

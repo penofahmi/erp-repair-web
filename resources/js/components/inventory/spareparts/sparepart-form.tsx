@@ -1,4 +1,4 @@
-import { useForm, usePage } from '@inertiajs/react';
+import { useForm } from '@inertiajs/react';
 import { Loader2, ShieldAlert } from 'lucide-react';
 import type { FormEventHandler } from 'react';
 import InputError from '@/components/ui/input-error';
@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { usePermission } from '@/hooks/use-permission';
 import type { SparePart } from '@/types/sparepart';
 
 interface Props {
@@ -16,9 +17,9 @@ interface Props {
 
 export function SparepartForm({ part, onSuccess }: Props) {
     const isEdit = !!part;
-    const { auth } = usePage<any>().props;
-    const isAdmin = Boolean(auth?.user?.roles?.includes('administrator'));
-    const showHppInput = isAdmin || !isEdit;
+    const { can } = usePermission();
+    const canViewCostPrice = can('inventory.view_cost_price');
+    const showHppInput = canViewCostPrice || !isEdit;
 
     const { data, setData, post, put, processing, errors, reset, clearErrors } = useForm({
         sku: part?.sku ?? '',
@@ -71,7 +72,7 @@ export function SparepartForm({ part, onSuccess }: Props) {
             </div>
 
             <div className="grid gap-2">
-                <Label htmlFor="sku">Kode SKU (Opsional)</Label>
+                <Label htmlFor="sku">Kode SKU</Label>
                 <Input id="sku" className="font-mono uppercase" value={data.sku} onChange={(e) => setData('sku', e.target.value.toUpperCase())} placeholder="Cth: SPR-1092" disabled={processing} />
                 <InputError message={errors.sku} />
             </div>
@@ -100,7 +101,7 @@ export function SparepartForm({ part, onSuccess }: Props) {
             <div className="flex items-start space-x-3 pt-2">
                 <Checkbox id="indent" checked={data.is_always_indent} onCheckedChange={(chk) => setData('is_always_indent', chk as boolean)} disabled={processing} />
                 <div className="space-y-1 leading-none">
-                    <Label htmlFor="indent" className="cursor-pointer">Barang Sifatnya Pre-Order (Inden)</Label>
+                    <Label htmlFor="indent" className="cursor-pointer">Barang Inden</Label>
                     <p className="text-xs text-muted-foreground">Centang jika barang jarang distok di toko.</p>
                 </div>
             </div>

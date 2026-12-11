@@ -104,41 +104,69 @@ class ChatController extends Controller
      */
     public function getContacts(): JsonResponse
     {
-        // 1. Ambil 40 nomor dengan aktivitas terbaru
-        $recentPhones = ChatLog::select('phone')
+        // 1. Ambil ringkasan per nomor mentah lalu gabungkan berdasarkan nomor kanonis (62...)
+        $rawGroups = ChatLog::select('phone')
             ->selectRaw('MAX(id) as latest_id')
             ->selectRaw('MAX(created_at) as last_activity')
             ->selectRaw("MAX(CASE WHEN direction = 'outbound' THEN id ELSE 0 END) as last_outbound_id")
             ->groupBy('phone')
             ->orderByDesc('last_activity')
-            ->take(40)
+            ->take(120)
             ->get();
 
-        $phones = $recentPhones->pluck('phone');
-
-        if ($phones->isEmpty()) {
+        if ($rawGroups->isEmpty()) {
             return response()->json([]);
         }
 
+        $canonicalGroups = [];
+        foreach ($rawGroups as $row) {
+            [$c62] = $this->phoneVariants((string) $row->phone);
+            if (! isset($canonicalGroups[$c62])) {
+                $canonicalGroups[$c62] = [
+                    'phone' => $c62,
+                    'raw_phones' => [$row->phone],
+                    'latest_id' => (int) $row->latest_id,
+                    'last_activity' => $row->last_activity,
+                    'last_outbound_id' => (int) $row->last_outbound_id,
+                ];
+            } else {
+                $canonicalGroups[$c62]['raw_phones'][] = $row->phone;
+                if ((int) $row->latest_id > $canonicalGroups[$c62]['latest_id']) {
+                    $canonicalGroups[$c62]['latest_id'] = (int) $row->latest_id;
+                    $canonicalGroups[$c62]['last_activity'] = $row->last_activity;
+                }
+                $canonicalGroups[$c62]['last_outbound_id'] = max(
+                    $canonicalGroups[$c62]['last_outbound_id'],
+                    (int) $row->last_outbound_id
+                );
+            }
+        }
+
+        $mergedContacts = collect($canonicalGroups)
+            ->sortByDesc('last_activity')
+            ->take(40)
+            ->values();
+
+        $allRawPhones = $mergedContacts->flatMap(fn ($c) => $c['raw_phones'])->unique()->values();
+        $latestIds = $mergedContacts->pluck('latest_id')->unique()->values();
+
         // 2. Ambil pesan terakhir tiap kontak
-        $latestIds = $recentPhones->pluck('latest_id');
         $latestMessages = ChatLog::whereIn('id', $latestIds)
             ->get()
-            ->keyBy('phone');
+            ->keyBy('id');
 
-        // 3. Hitung unread akurat: pesan inbound dengan id > last_outbound_id
-        $lastOutboundMap = $recentPhones->pluck('last_outbound_id', 'phone');
-        $unreadRows = ChatLog::whereIn('phone', $phones)
+        // 3. Hitung unread akurat per nomor kanonis: pesan inbound dengan id > last_outbound_id
+        $inboundByCanonical = ChatLog::whereIn('phone', $allRawPhones)
             ->where('direction', 'inbound')
             ->select('id', 'phone', 'sender_name')
             ->orderByDesc('id')
             ->get()
-            ->groupBy('phone');
+            ->groupBy(fn (ChatLog $log) => $this->phoneVariants((string) $log->phone)[0]);
 
         // 4. Cocokkan dengan data CRM Customer & servis aktif terakhir (jika ada)
         $variantLookup = [];
-        foreach ($phones as $p) {
-            [$c62, $l0] = $this->phoneVariants($p);
+        foreach ($mergedContacts as $c) {
+            [$c62, $l0] = $this->phoneVariants($c['phone']);
             $variantLookup[] = $c62;
             $variantLookup[] = $l0;
         }
@@ -155,17 +183,16 @@ class ChatController extends Controller
         }
 
         // 5. Susun daftar kontak final
-        $contacts = $recentPhones->map(function ($contact) use (
+        $contacts = $mergedContacts->map(function (array $contact) use (
             $latestMessages,
-            $lastOutboundMap,
-            $unreadRows,
+            $inboundByCanonical,
             $customerByCanonical
         ) {
-            $phone = $contact->phone;
-            [$c62] = $this->phoneVariants($phone);
-            $lastOutboundId = (int) ($lastOutboundMap[$phone] ?? 0);
+            $c62 = $contact['phone'];
+            $lastOutboundId = (int) $contact['last_outbound_id'];
+            $latestMsg = $latestMessages->get($contact['latest_id']);
 
-            $inboundList = $unreadRows->get($phone, collect());
+            $inboundList = $inboundByCanonical->get($c62, collect());
             $unreadCount = $inboundList->filter(fn ($row) => (int) $row->id > $lastOutboundId)->count();
             $waSenderName = $inboundList->first(fn ($row) => ! empty($row->sender_name))?->sender_name;
 
@@ -173,12 +200,12 @@ class ChatController extends Controller
             $latestOrder = $customer?->serviceOrders?->first();
 
             return [
-                'phone' => $phone,
-                'last_activity' => $contact->last_activity,
+                'phone' => $c62,
+                'last_activity' => $contact['last_activity'],
                 'unread_count' => $unreadCount,
-                'last_message' => $latestMessages[$phone]->message ?? '',
-                'last_direction' => $latestMessages[$phone]->direction ?? 'inbound',
-                'customer_name' => $customer?->name ?: ($waSenderName ?: $phone),
+                'last_message' => $latestMsg?->message ?? '',
+                'last_direction' => $latestMsg?->direction ?? 'inbound',
+                'customer_name' => $customer?->name ?: ($waSenderName ?: $c62),
                 'latest_service_id' => $latestOrder?->id,
                 'latest_service_number' => $latestOrder?->order_number,
                 'latest_service_status' => $latestOrder?->status?->label(),

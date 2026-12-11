@@ -24,6 +24,7 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+import { usePermission } from '@/hooks/use-permission';
 import { cn, formatIndonesianPhone } from '@/lib/utils';
 import type { Customer, CustomerDetailResponse } from '@/types/customer';
 
@@ -66,15 +67,23 @@ export function CustomerDetailModal({
     customer,
     onEdit,
 }: CustomerDetailModalProps) {
+    const { can } = usePermission();
+    const canManageCustomers = can('customers.manage');
+    const canEditServiceFull = can('services.edit_full');
     const [loading, setLoading] = useState(false);
     const [detail, setDetail] = useState<CustomerDetailResponse | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [activeTab, setActiveTab] = useState<TabKey>('services');
 
     useEffect(() => {
-        if (!open || !customer) return;
+        if (!open || !customer) {
+            setDetail(null);
+
+            return;
+        }
 
         let cancelled = false;
+        setDetail(null);
         setLoading(true);
         setError(null);
         setActiveTab('services');
@@ -145,7 +154,7 @@ export function CustomerDetailModal({
                                     </a>
                                 </Button>
                             )}
-                            {customer && (
+                            {customer && canManageCustomers && (
                                 <Button
                                     type="button"
                                     variant="outline"
@@ -261,7 +270,11 @@ export function CustomerDetailModal({
                                                 <div className="min-w-0 space-y-1">
                                                     <div className="flex flex-wrap items-center gap-2">
                                                         <Link
-                                                            href={`/services/${srv.id}`}
+                                                            href={
+                                                                canEditServiceFull
+                                                                    ? `/services/${srv.id}`
+                                                                    : `/services?search=${srv.order_number}`
+                                                            }
                                                             className="inline-flex items-center gap-1 font-mono text-sm font-semibold text-primary hover:underline"
                                                         >
                                                             {srv.order_number}

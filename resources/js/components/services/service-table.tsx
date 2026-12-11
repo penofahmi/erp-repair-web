@@ -1,4 +1,4 @@
-import { router, usePage, Link } from '@inertiajs/react';
+import { router, Link } from '@inertiajs/react';
 import {
     Printer,
     Pencil,
@@ -6,14 +6,13 @@ import {
     Trash2,
     MessageSquare,
     FolderPen,
-    MapPin,
-    Home,
     MoreHorizontal,
     Clock,
     Wrench,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatIndonesianPhone } from '@/lib/utils';
+import { usePermission } from '@/hooks/use-permission';
 import Pagination from '@/components/ui/pagination';
 import {
     DropdownMenu,
@@ -56,11 +55,11 @@ export function ServiceTable({
     onDeleteClick,
     unreadChatPhones,
 }: ServiceTableProps) {
-    const { auth } = usePage().props as any;
-    const isAdmin =
-        auth.user?.roles?.includes('administrator') ||
-        auth.user?.role === 'administrator';
-    const isPegawai = auth.user?.roles?.includes('pegawai');
+    const { can } = usePermission();
+    const canEditFull = can('services.edit_full');
+    const canProcess = can('services.process');
+    const canDelete = can('services.delete');
+    const canChat = can('chat.manage');
 
     const handlePrint = (item: ServiceListItem) => {
         const isFinished = ['completed', 'taken'].includes(item.status);
@@ -306,7 +305,7 @@ export function ServiceTable({
                                                         Refund DP:
                                                     </span>
                                                     <span className="font-mono text-rose-600 dark:text-rose-400">
-                                                        -{formatCurrency(item.financials?.refund)}
+                                                        -{formatCurrency(Number(item.financials?.refund ?? 0))}
                                                     </span>
                                                 </div>
                                             )}
@@ -371,42 +370,46 @@ export function ServiceTable({
                                     </TableCell>
                                     <TableCell className="py-3 pr-4 text-right">
                                         <div className="flex items-center justify-end gap-1">
-                                            <Tooltip>
-                                                <TooltipTrigger asChild>
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        className="relative h-8 w-8 text-emerald-600"
-                                                        onClick={() =>
-                                                            onChatClick(item)
-                                                        }
-                                                    >
-                                                        <MessageSquare className="h-4 w-4" />
-                                                        {unreadChatPhones.includes(
-                                                            item.customer_phone,
-                                                        ) && (
-                                                            <span className="absolute top-1 right-1 h-2 w-2 animate-pulse rounded-full border border-background bg-red-500" />
-                                                        )}
-                                                    </Button>
-                                                </TooltipTrigger>
-                                                <TooltipContent className="text-xs">
-                                                    Live Chat WA
-                                                </TooltipContent>
-                                            </Tooltip>
+                                            {canChat && (
+                                                <Tooltip>
+                                                    <TooltipTrigger asChild>
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            className="relative h-8 w-8 text-emerald-600"
+                                                            onClick={() =>
+                                                                onChatClick(item)
+                                                            }
+                                                        >
+                                                            <MessageSquare className="h-4 w-4" />
+                                                            {unreadChatPhones.includes(
+                                                                item.customer_phone,
+                                                            ) && (
+                                                                <span className="absolute top-1 right-1 h-2 w-2 animate-pulse rounded-full border border-background bg-red-500" />
+                                                            )}
+                                                        </Button>
+                                                    </TooltipTrigger>
+                                                    <TooltipContent className="text-xs">
+                                                        Live Chat WA
+                                                    </TooltipContent>
+                                                </Tooltip>
+                                            )}
 
-                                            <Tooltip>
-                                                <TooltipTrigger asChild>
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        className="h-8 w-8 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50"
-                                                        onClick={() => onProcessClick(item)}
-                                                    >
-                                                        <Pencil className="h-4 w-4" />
-                                                    </Button>
-                                                </TooltipTrigger>
-                                                <TooltipContent className="text-xs">Proses Operasional</TooltipContent>
-                                            </Tooltip>
+                                            {canProcess && (
+                                                <Tooltip>
+                                                    <TooltipTrigger asChild>
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            className="h-8 w-8 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50"
+                                                            onClick={() => onProcessClick(item)}
+                                                        >
+                                                            <Pencil className="h-4 w-4" />
+                                                        </Button>
+                                                    </TooltipTrigger>
+                                                    <TooltipContent className="text-xs">Proses Operasional</TooltipContent>
+                                                </Tooltip>
+                                            )}
 
                                             <DropdownMenu>
                                                 <DropdownMenuTrigger asChild>
@@ -420,7 +423,7 @@ export function ServiceTable({
                                                         Cetak Dokumen
                                                     </DropdownMenuItem>
                                                     
-                                                    {(isAdmin || isPegawai) && (
+                                                    {canEditFull && (
                                                         <DropdownMenuItem asChild>
                                                             <Link href={`/services/${item.id}`} className="flex cursor-pointer items-center w-full">
                                                                 <FolderPen className="mr-2 h-4 w-4 text-slate-500" />
@@ -429,14 +432,17 @@ export function ServiceTable({
                                                         </DropdownMenuItem>
                                                     )}
 
-                                                    <DropdownMenuSeparator />
-                                                    
-                                                    <DropdownMenuItem onClick={() => handlePrintWaManual(item)}>
-                                                        <Send className="mr-2 h-4 w-4 text-emerald-600" />
-                                                        Kirim Update WA
-                                                    </DropdownMenuItem>
+                                                    {canProcess && (
+                                                        <>
+                                                            <DropdownMenuSeparator />
+                                                            <DropdownMenuItem onClick={() => handlePrintWaManual(item)}>
+                                                                <Send className="mr-2 h-4 w-4 text-emerald-600" />
+                                                                Kirim Update WA
+                                                            </DropdownMenuItem>
+                                                        </>
+                                                    )}
 
-                                                    {isAdmin && (
+                                                    {canDelete && (
                                                         <>
                                                             <DropdownMenuSeparator />
                                                             <DropdownMenuItem onClick={() => onDeleteClick(item)} className="text-destructive focus:text-destructive focus:bg-destructive/10">

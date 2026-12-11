@@ -1,11 +1,19 @@
 export type * from './auth';
 export type * from './navigation';
 export type * from './ui';
-export type * from './pegawai';
+export type * from './staff';
 export type * from './customer';
-export type * from './service';
+export type {
+    Customer as ServiceCustomer,
+    Device,
+    ServiceIndexProps,
+    ServiceListItem,
+    ServiceStatus,
+    ServiceSummary,
+    TechnicianOption,
+} from './service';
 export type * from './warranty';
-export type * from './sampah';
+export type * from './trash';
 export type * from './sparepart';
 export type * from './procurement';
 export type * from './product';

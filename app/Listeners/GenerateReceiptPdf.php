@@ -32,10 +32,7 @@ class GenerateReceiptPdf implements ShouldQueue
             // 3. KIRIM WA (JIKA DIIZINKAN)
             if ($event->sendWa) {
                 $baseUrl = rtrim($event->appBaseUrl ?: (string) config('app.url'), '/');
-                $relativeUrl = Storage::url($folderPath.$fileName);
-                $publicPdfUrl = str_starts_with($relativeUrl, 'http://') || str_starts_with($relativeUrl, 'https://')
-                    ? $relativeUrl
-                    : $baseUrl.'/'.ltrim($relativeUrl, '/');
+                $publicPdfUrl = $baseUrl.'/storage/'.ltrim($folderPath.$fileName, '/');
 
                 $sent = WaGateway::sendReceiptWithPdf($serviceOrder, $publicPdfUrl);
 

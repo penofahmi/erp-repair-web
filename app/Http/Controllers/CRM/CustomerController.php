@@ -128,7 +128,7 @@ class CustomerController extends Controller
             'total_devices' => Device::count(),
         ];
 
-        return Inertia::render('customers/list', [
+        return Inertia::render('customers/index', [
             'customers' => $customers,
             'summary' => $summary,
             'filters' => [
@@ -278,7 +278,9 @@ class CustomerController extends Controller
                 'complaint' => $order->complaint,
                 'status' => $order->status->value,
                 'status_label' => $order->status->label(),
-                'cost' => (float) ($order->final_cost > 0 ? $order->final_cost : ($order->estimated_cost ?? 0)),
+                'cost' => in_array($order->status->value, ['cancelled', 'returned'], true)
+                    ? (float) ($order->final_cost ?? 0)
+                    : (float) ($order->final_cost > 0 ? $order->final_cost : ($order->estimated_cost ?? 0)),
                 'date' => $order->created_at
                     ? Carbon::parse($order->created_at)->locale('id')->translatedFormat('d M Y')
                     : '-',
@@ -332,11 +334,20 @@ class CustomerController extends Controller
             ]);
 
             foreach ($customers as $index => $customer) {
+                $safeName = (string) ($customer->name ?? '-');
+                if ($safeName !== '' && in_array($safeName[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+                    $safeName = "'".$safeName;
+                }
+                $safeAddress = (string) ($customer->address ?: '-');
+                if ($safeAddress !== '' && in_array($safeAddress[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+                    $safeAddress = "'".$safeAddress;
+                }
+
                 fputcsv($handle, [
                     $index + 1,
-                    $customer->name,
+                    $safeName,
                     $customer->phone ? "'".$customer->phone : '-',
-                    $customer->address ?: '-',
+                    $safeAddress,
                     (int) $customer->devices_count,
                     (int) $customer->service_orders_count,
                     (int) $customer->pos_transactions_count,

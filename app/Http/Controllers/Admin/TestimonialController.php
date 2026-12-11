@@ -58,7 +58,7 @@ class TestimonialController extends Controller
             'avg_rating' => round((float) (Testimonial::avg('rating') ?? 0), 1),
         ];
 
-        return Inertia::render('admin/testimonials/index', [
+        return Inertia::render('testimonials/index', [
             'testimonials' => $testimonials,
             'summary' => $summary,
             'filters' => [

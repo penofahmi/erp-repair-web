@@ -24,7 +24,27 @@ export interface ChatLog {
     } | null;
 }
 
+export interface ActivityLogItem {
+    id: number;
+    user_id: number | null;
+    user_name: string;
+    user_role: string | null;
+    module: string;
+    module_label: string;
+    action: string;
+    severity: 'info' | 'warning' | 'danger' | string;
+    description: string;
+    subject_type: string | null;
+    subject_id: number | null;
+    properties: Record<string, unknown> | null;
+    ip_address: string | null;
+    user_agent: string | null;
+    created_at: string | null;
+    created_at_formatted: string;
+}
+
 export interface LogsPageProps {
+    activeTab: 'ai' | 'activity';
     logs: PaginatedData<ChatLog>;
     filters: {
         search?: string;
@@ -43,5 +63,24 @@ export interface LogsPageProps {
         savedTokens: number;
         autonomyRate: number;
         totalInbound: number;
+    };
+    activityLogs: PaginatedData<ActivityLogItem>;
+    activitySummary: {
+        total_today: number;
+        total_7d: number;
+        sensitive_count: number;
+        active_users_today: number;
+    };
+    activityFilters: {
+        activity_search?: string;
+        activity_module?: string;
+        activity_severity?: string;
+        activity_user?: string;
+        activity_date_from?: string;
+        activity_date_to?: string;
+    };
+    activityOptions: {
+        modules: Array<{ value: string; label: string }>;
+        users: Array<{ id: number; name: string }>;
     };
 }

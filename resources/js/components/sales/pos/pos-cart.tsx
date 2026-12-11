@@ -25,8 +25,17 @@ interface CustomerOption {
 
 interface Props {
     cart: CartItem[];
-    updateQuantity: (id: number, type: 'product' | 'sparepart', delta: number) => void;
-    removeFromCart: (id: number, type: 'product' | 'sparepart') => void;
+    updateQuantity: (
+        id: number,
+        type: 'product' | 'sparepart',
+        delta: number,
+        variantId?: number | null,
+    ) => void;
+    removeFromCart: (
+        id: number,
+        type: 'product' | 'sparepart',
+        variantId?: number | null,
+    ) => void;
     clearCart: () => void;
     totalAmount: number;
     discount: number;
@@ -210,7 +219,7 @@ export function PosCart({
                 ) : (
                     cart.map((item) => (
                         <div
-                            key={`${item.type}-${item.id}`}
+                            key={`${item.type}-${item.id}-${item.variant_id ?? 0}`}
                             className="flex flex-col gap-2 rounded-lg border bg-background p-3"
                         >
                             <div className="flex items-start justify-between gap-2">
@@ -228,7 +237,7 @@ export function PosCart({
                                     variant="ghost"
                                     size="icon"
                                     className="h-7 w-7 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                                    onClick={() => removeFromCart(item.id, item.type)}
+                                    onClick={() => removeFromCart(item.id, item.type, item.variant_id)}
                                     title="Hapus item"
                                 >
                                     <Trash2 className="h-3.5 w-3.5" />
@@ -242,7 +251,9 @@ export function PosCart({
                                         variant="ghost"
                                         size="icon"
                                         className="h-6 w-6 rounded-sm"
-                                        onClick={() => updateQuantity(item.id, item.type, -1)}
+                                        onClick={() =>
+                                            updateQuantity(item.id, item.type, -1, item.variant_id)
+                                        }
                                         disabled={item.quantity <= 1}
                                     >
                                         <Minus className="h-3 w-3" />
@@ -255,7 +266,9 @@ export function PosCart({
                                         variant="ghost"
                                         size="icon"
                                         className="h-6 w-6 rounded-sm"
-                                        onClick={() => updateQuantity(item.id, item.type, 1)}
+                                        onClick={() =>
+                                            updateQuantity(item.id, item.type, 1, item.variant_id)
+                                        }
                                         disabled={item.quantity >= item.maxStock}
                                     >
                                         <Plus className="h-3 w-3" />

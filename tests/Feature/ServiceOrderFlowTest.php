@@ -26,7 +26,7 @@ beforeEach(function () {
     Queue::fake();
     Event::fake([ServiceOrderCreated::class]);
 
-    foreach (['administrator', 'pegawai', 'teknisi'] as $roleName) {
+    foreach (['administrator', 'kasir', 'teknisi'] as $roleName) {
         Role::firstOrCreate(['name' => $roleName]);
     }
 });
@@ -40,7 +40,7 @@ function makeStaff(string $role): User
 }
 
 test('registrasi servis baru dengan DP mencatat transaksi DP dan memvalidasi batas DP', function () {
-    $pegawai = makeStaff('pegawai');
+    $pegawai = makeStaff('kasir');
 
     // Gagal jika DP melebihi estimasi
     $this->actingAs($pegawai)
@@ -109,7 +109,7 @@ test('registrasi servis baru dengan DP mencatat transaksi DP dan memvalidasi bat
 });
 
 test('fast-track servis dan pelunasan menjaga metode bayar DP, catat pelunasan, dan terbitkan garansi', function () {
-    $pegawai = makeStaff('pegawai');
+    $pegawai = makeStaff('kasir');
     $teknisi = makeStaff('teknisi');
 
     $this->actingAs($pegawai)->post('/services', [
@@ -327,7 +327,7 @@ test('pembatalan servis memblokir RETURNED jika sparepart masih terpasang dan me
 
 test('alur kirim WA dan non-WA pada registrasi servis, penawaran, selesai, dan serah terima berjalan akurat + fallback teks jika PDF gagal', function () {
     Storage::fake('public');
-    $pegawai = makeStaff('pegawai');
+    $pegawai = makeStaff('kasir');
 
     // 1. Registrasi dengan send_wa = true -> Event ServiceOrderCreated membawa sendWa = true & appBaseUrl
     $this->actingAs($pegawai)->post('/services', [
@@ -347,8 +347,12 @@ test('alur kirim WA dan non-WA pada registrasi servis, penawaran, selesai, dan s
     $order = ServiceOrder::firstOrFail();
 
     // 2. Uji listener GenerateReceiptPdf dengan sendWa = true (sukses kirim PDF dokumen)
+    //    lalu langkah 3 menguji fallback teks otomatis saat endpoint /send-document Baileys gagal (HTTP 500)
     Http::fake([
-        '*/send-document' => Http::response(['status' => true, 'messageId' => 'MSG-DOC-1'], 200),
+        '*/send-document' => Http::sequence()
+            ->push(['status' => true, 'messageId' => 'MSG-DOC-1'], 200)
+            ->push(['error' => 'fetch failed'], 500),
+        '*/send-message' => Http::response(['status' => true, 'messageId' => 'MSG-TXT-1'], 200),
     ]);
 
     (new GenerateReceiptPdf)->handle(new ServiceOrderCreated($order, true, 'http://127.0.0.1:8000'));
@@ -359,17 +363,13 @@ test('alur kirim WA dan non-WA pada registrasi servis, penawaran, selesai, dan s
         && str_contains((string) $req['caption'], $order->order_number));
 
     // 3. Uji fallback teks otomatis jika endpoint /send-document Baileys gagal (HTTP 500)
-    Http::fake([
-        '*/send-document' => Http::response(['error' => 'fetch failed'], 500),
-        '*/send-message' => Http::response(['status' => true, 'messageId' => 'MSG-TXT-1'], 200),
-    ]);
-
     (new GenerateReceiptPdf)->handle(new ServiceOrderCreated($order, true, 'http://127.0.0.1:8000'));
 
     Http::assertSent(fn ($req) => str_ends_with($req->url(), '/send-message')
         && str_contains((string) $req['message'], $order->order_number));
 
     // 4. Uji listener GenerateReceiptPdf dengan sendWa = false -> PDF tetap tersimpan, TIDAK mengirim HTTP ke WA
+    Http::clearResolvedInstances();
     Http::fake();
     (new GenerateReceiptPdf)->handle(new ServiceOrderCreated($order, false, 'http://127.0.0.1:8000'));
     Http::assertNothingSent();
@@ -405,7 +405,7 @@ test('alur kirim WA dan non-WA pada registrasi servis, penawaran, selesai, dan s
 });
 
 test('registrasi servis pelanggan lama mendukung pilihan perangkat lama maupun new_device serta pencarian HP ternormalisasi', function () {
-    $pegawai = makeStaff('pegawai');
+    $pegawai = makeStaff('kasir');
 
     // Buat pelanggan lama beserta 1 perangkat
     $this->actingAs($pegawai)->post('/services', [
@@ -451,4 +451,3 @@ test('registrasi servis pelanggan lama mendukung pilihan perangkat lama maupun n
 
     expect(ServiceOrder::where('customer_id', $firstOrder->customer_id)->count())->toBe(3);
 });
-

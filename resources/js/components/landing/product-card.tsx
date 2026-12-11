@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { Camera, Eye, Laptop, ShieldCheck } from 'lucide-react';
+import { Camera, Eye, Laptop, Layers, ShieldCheck } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import type { LandingProduct } from '@/types/landing';
@@ -14,10 +14,13 @@ export function ProductCard({ laptop, onBook }: ProductCardProps) {
     const isBooked = laptop.status === 'booked';
     const detailUrl = `/katalog/${laptop.slug}`;
     const photoCount = laptop.images_count ?? (laptop.image ? 1 : 0);
+    const variantsCount = laptop.variants_count ?? 1;
+    const stockQty = laptop.stock_qty ?? (isReady ? 1 : 0);
+    const hasMultipleVariants = variantsCount > 1;
 
     const statusBadge = isReady ? (
         <span className="inline-flex shrink-0 items-center rounded-full border border-emerald-500/40 bg-black/70 px-2.5 py-1 text-xs font-bold tracking-wide text-emerald-300 backdrop-blur-md">
-            Tersedia
+            {stockQty > 1 ? `Ready • ${stockQty} Unit` : 'Tersedia'}
         </span>
     ) : isBooked ? (
         <span className="inline-flex shrink-0 items-center rounded-full border border-amber-500/40 bg-black/70 px-2.5 py-1 text-xs font-bold tracking-wide text-amber-300 backdrop-blur-md">
@@ -31,6 +34,10 @@ export function ProductCard({ laptop, onBook }: ProductCardProps) {
 
     const handleBookClick = () => {
         if (!isReady) return;
+        if (hasMultipleVariants) {
+            router.visit(detailUrl);
+            return;
+        }
         if (onBook) {
             onBook(laptop);
         } else {
@@ -82,11 +89,19 @@ export function ProductCard({ laptop, onBook }: ProductCardProps) {
 
             {/* Body Info */}
             <div className="flex flex-grow flex-col p-5 sm:p-6">
-                {laptop.brand && (
-                    <span className="mb-1 text-xs font-semibold tracking-wider text-primary/90 uppercase">
-                        {laptop.brand}
-                    </span>
-                )}
+                <div className="mb-1 flex flex-wrap items-center gap-2">
+                    {laptop.brand && (
+                        <span className="text-xs font-semibold tracking-wider text-primary/90 uppercase">
+                            {laptop.brand}
+                        </span>
+                    )}
+                    {hasMultipleVariants && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/15 px-2 py-0.5 text-xs font-semibold text-primary">
+                            <Layers className="h-3 w-3" />
+                            {variantsCount} Varian Spek
+                        </span>
+                    )}
+                </div>
                 <Link href={detailUrl} className="block">
                     <h3 className="line-clamp-2 text-lg leading-snug font-bold text-white transition-colors group-hover:text-primary sm:text-xl">
                         {laptop.name}
@@ -127,7 +142,13 @@ export function ProductCard({ laptop, onBook }: ProductCardProps) {
                                 : 'h-11 rounded-xl border border-white/5 bg-white/10 px-3 text-xs text-zinc-500 sm:text-sm'
                         }
                     >
-                        {isReady ? 'Booking' : isBooked ? 'Di-Booking' : 'Terjual'}
+                        {isReady
+                            ? hasMultipleVariants
+                                ? 'Pilih Varian'
+                                : 'Booking'
+                            : isBooked
+                              ? 'Di-Booking'
+                              : 'Terjual'}
                     </Button>
                 </div>
             </div>

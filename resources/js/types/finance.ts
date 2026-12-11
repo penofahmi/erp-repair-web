@@ -1,4 +1,6 @@
-import type { PaginatedData, GlobalPageProps } from './global';
+import type { GlobalPageProps, PaginatedData } from './global';
+
+export type IncomeSourceFilter = 'all' | 'service' | 'sales' | 'other';
 
 export interface CashflowTransaction {
     id: number;
@@ -7,6 +9,7 @@ export interface CashflowTransaction {
     type: 'income' | 'expense';
     category: string;
     category_label?: string;
+    income_group?: 'service' | 'sales' | 'other' | null;
     amount: number;
     payment_method: 'cash' | 'transfer' | 'qris' | string;
     notes: string | null;
@@ -29,12 +32,27 @@ export interface CashflowSummary {
     non_cash_net: number;
 }
 
+export interface IncomeSourceMetric {
+    amount: number;
+    count: number;
+    percentage: number;
+}
+
+export interface CashflowIncomeBreakdown {
+    total: number;
+    service: IncomeSourceMetric;
+    sales: IncomeSourceMetric;
+    other: IncomeSourceMetric;
+}
+
 export interface CashflowPageProps extends GlobalPageProps {
     transactions: PaginatedData<CashflowTransaction>;
     summary: CashflowSummary;
+    income_breakdown: CashflowIncomeBreakdown;
     filters: {
         search?: string | null;
         type?: string | null;
+        income_source?: IncomeSourceFilter | null;
         category?: string | null;
         payment_method?: string | null;
         period?: string | null;
@@ -49,6 +67,9 @@ export interface ProfitLossReportItem {
     short_month?: string;
     month_number: number;
     income: number;
+    service_income: number;
+    sales_income: number;
+    other_income: number;
     expense: number;
     profit: number;
 }
@@ -58,6 +79,15 @@ export interface ProfitLossCategoryItem {
     label: string;
     total: number;
     count: number;
+}
+
+export interface ProfitLossIncomeGroup {
+    key: 'service' | 'sales' | 'other';
+    label: string;
+    total: number;
+    count: number;
+    percentage: number;
+    subcategories: ProfitLossCategoryItem[];
 }
 
 export interface ProfitLossPageProps extends GlobalPageProps {
@@ -70,6 +100,7 @@ export interface ProfitLossPageProps extends GlobalPageProps {
         total_profit: number;
         profit_margin: number;
     };
+    income_groups: ProfitLossIncomeGroup[];
     category_breakdown: {
         incomes: ProfitLossCategoryItem[];
         expenses: ProfitLossCategoryItem[];

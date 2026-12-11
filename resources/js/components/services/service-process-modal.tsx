@@ -129,6 +129,8 @@ export function ServiceProcessModal({
 
     const [isFastTrackComplete, setIsFastTrackComplete] = useState(false);
     const [isEditingDp, setIsEditingDp] = useState(false);
+    const [cancelCheckingFee, setCancelCheckingFee] = useState('');
+    const [detachingPivotId, setDetachingPivotId] = useState<number | null>(null);
 
     // State untuk input sparepart
     const [selectedSparepart, setSelectedSparepart] = useState<string>('');
@@ -203,6 +205,7 @@ export function ServiceProcessModal({
             });
             clearErrors();
             setIsEditingDp(false);
+            setCancelCheckingFee('');
             setSelectedSparepart('');
             setSparepartSearchQuery('');
             setSparepartQty(1);
@@ -228,7 +231,14 @@ export function ServiceProcessModal({
         const payload: Record<string, any> = {
             status: targetStatus,
             estimated_cost: data.estimated_cost ? Number(data.estimated_cost) : null,
-            final_cost: data.final_cost !== '' ? Number(data.final_cost) : null,
+            final_cost:
+                targetStatus === 'cancelled'
+                    ? cancelCheckingFee !== ''
+                        ? Number(cancelCheckingFee)
+                        : 0
+                    : data.final_cost !== ''
+                      ? Number(data.final_cost)
+                      : null,
             down_payment: data.down_payment ? Number(data.down_payment) : 0,
             refund_amount: data.refund_amount ? Number(data.refund_amount) : 0,
             technician_notes: data.technician_notes,
@@ -255,8 +265,12 @@ export function ServiceProcessModal({
                 setIsFastTrackComplete(false);
                 onClose();
             },
-            onError: () => {
+            onError: (errors) => {
                 toast.dismiss(toastId);
+                const firstErr = Object.values(errors)[0];
+                if (firstErr) {
+                    toast.error(String(firstErr));
+                }
             },
         });
     };
@@ -281,17 +295,18 @@ export function ServiceProcessModal({
                     setSelectedSparepart('');
                     setSparepartSearchQuery('');
                     setSparepartQty(1);
-                    toast.success('Sparepart ditambahkan & stok diperbarui');
                 },
             },
         );
     };
 
     const handleRemoveSparepart = (pivotId: number) => {
+        if (detachingPivotId === pivotId) return;
+        setDetachingPivotId(pivotId);
         router.delete(`/services/${service.id}/spareparts/${pivotId}`, {
             preserveScroll: true,
             preserveState: true,
-            onSuccess: () => toast.success('Sparepart dihapus & stok dikembalikan'),
+            onFinish: () => setDetachingPivotId(null),
         });
     };
 
@@ -2108,7 +2123,9 @@ export function ServiceProcessModal({
                 open={alertConfig.open}
                 onOpenChange={(open) => {
                     setAlertConfig((prev) => ({ ...prev, open }));
-                    if (!open && alertConfig.action === 'cancelled') setData('final_cost', '');
+                    if (!open && alertConfig.action === 'cancelled') {
+                        setCancelCheckingFee('');
+                    }
                 }}
             >
                 <AlertDialogContent className="rounded-xl border-border">
@@ -2132,8 +2149,8 @@ export function ServiceProcessModal({
                                     min="0"
                                     className="h-9 pl-9 font-mono text-sm"
                                     placeholder="0 (Kosongkan jika gratis)"
-                                    value={data.final_cost || ''}
-                                    onChange={(e) => setData('final_cost', e.target.value)}
+                                    value={cancelCheckingFee}
+                                    onChange={(e) => setCancelCheckingFee(e.target.value)}
                                 />
                             </div>
                             <p className="text-xs text-muted-foreground">

@@ -7,10 +7,11 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import 'dayjs/locale/id';
 
 // MENGGUNAKAN HOOKS RESMI DARI LARAVEL ECHO REACT
-import { useEcho, useConnectionStatus } from '@laravel/echo-react';
+import { useEcho, useEchoNotification, useConnectionStatus } from '@laravel/echo-react';
 
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { usePermission } from '@/hooks/use-permission';
 import {
     initNotificationAudioUnlock,
     isNotificationSoundEnabled,
@@ -42,6 +43,11 @@ export function NotificationPopover() {
         initNotificationAudioUnlock();
     }, []);
 
+    useEffect(() => {
+        setNotifications(auth?.user?.notifications || []);
+        setHasUnread((auth?.user?.unread_notifications_count || 0) > 0);
+    }, [auth?.user?.notifications, auth?.user?.unread_notifications_count]);
+
     const toggleSound = () => {
         const next = !soundEnabled;
         setSoundEnabled(next);
@@ -58,135 +64,104 @@ export function NotificationPopover() {
     const wsStatus = useConnectionStatus(); 
 
     // 2. DENGARKAN NOTIFIKASI DATABASE LARAVEL ASLI (Termasuk Chat Masuk & Panggilan Manual)
-    const { channel } = useEcho(`App.Models.User.${auth?.user?.id}`);
+    useEchoNotification<any>(`App.Models.User.${auth?.user?.id}`, (notification) => {
+        const pesan = notification.message || notification.data?.message || 'Ada pemberitahuan sistem baru!';
+        const tipe = notification.data?.type;
+        const judul = notification.data?.title || 'Notifikasi';
 
-    // 3. DENGARKAN BOOKING ONLINE BARU REAL-TIME VIA REVERB (Khusus Administrator & Pegawai)
-    const userRoles: string[] = auth?.user?.roles ?? [];
-    const canManageBookings =
-        userRoles.includes('administrator') || userRoles.includes('pegawai');
-
-    useEcho('admin.notifications', '.booking.crud', (e: any) => {
-        if (!canManageBookings || e?.action !== 'created' || !e?.booking) return;
-
-        const booking = e.booking;
-        const message = `${booking.customer_name} mem-booking ${booking.product_name} (${booking.booking_number}). Segera pisahkan unit di etalase.`;
-
-        playNotificationSound('booking');
-
-        toast.info('Booking Laptop Baru', {
-            duration: 10000,
-            description: message,
-            action: {
-                label: 'Lihat Pesanan',
-                onClick: () => router.visit('/sales/online'),
-            },
-        });
-
-        setHasUnread(true);
-        setNotifications((prev) => [
-            {
-                id: `booking-${booking.id}-${Date.now()}`,
-                data: {
-                    type: 'booking_new',
-                    title: 'Booking Laptop Baru',
-                    message,
-                    action_url: '/sales/online',
+        // Tampilkan toast & bunyikan suara sesuai tipe
+        if (tipe === 'chat_alert') {
+            playNotificationSound('alert');
+            const phone = notification.chatLog?.phone || notification.data?.chat_log?.phone || 'Pelanggan';
+            toast.error(judul, {
+                duration: 10000,
+                description: pesan,
+                action: {
+                    label: 'Balas',
+                    onClick: () => {
+                        window.dispatchEvent(new CustomEvent('open-global-chat', { detail: { phone } }));
+                    },
                 },
-                created_at: new Date().toISOString(),
-                read_at: null,
-            },
-            ...prev,
-        ]);
-    });
-    
-    useEffect(() => {
-        if (!channel) return;
-
-        // Mendengarkan broadcast spesifik notifikasi Laravel
-        channel().notification((notification: any) => {
-            const pesan = notification.message || notification.data?.message || "Ada pemberitahuan sistem baru!";
-            const tipe = notification.data?.type;
-            const judul = notification.data?.title || 'Notifikasi';
-            
-            // Tampilkan toast & bunyikan suara sesuai tipe
-            if (tipe === 'chat_alert') {
-                playNotificationSound('alert');
-                const phone = notification.chatLog?.phone || notification.data?.chat_log?.phone || 'Pelanggan';
-                toast.error(judul, { 
-                    duration: 10000,
-                    description: pesan,
-                    action: {
-                        label: 'Balas',
-                        onClick: () => {
-                            window.dispatchEvent(new CustomEvent('open-global-chat', { detail: { phone } }));
-                        }
-                    }
-                });
-            } else if (tipe === 'service_new') {
-                playNotificationSound('message');
-                toast.info(judul, { description: pesan });
-            } else if (tipe === 'service_waiting') {
-                playNotificationSound('message');
-                toast.warning(judul, { description: pesan, duration: 8000 });
-            } else if (tipe === 'service_completed' || tipe === 'service_approved') {
-                playNotificationSound('message');
-                toast.success(judul, { description: pesan });
-            } else if (tipe === 'service_cancelled') {
-                playNotificationSound('alert');
-                toast.error(judul, { description: pesan });
-            } else {
-                playNotificationSound('message');
-                toast(judul, { description: pesan });
-            }
-            
-            const formattedNotif: DatabaseNotification = {
-                id: notification.id || Math.random().toString(),
-                data: notification.data || { type: 'system', message: pesan },
-                created_at: notification.created_at || new Date().toISOString(),
-                read_at: null,
-            };
-
-            setHasUnread(true);
-            setNotifications(prev => [formattedNotif, ...prev]);
-        });
-
-    }, [channel]);
-
-    const handleNotificationClick = (n: DatabaseNotification) => {
-        // Notifikasi live dari broadcast channel (belum memiliki UUID database)
-        if (n.id.startsWith('booking-')) {
-            setNotifications((prev) =>
-                prev.map((item) =>
-                    item.id === n.id ? { ...item, read_at: new Date().toISOString() } : item,
-                ),
-            );
-            const stillHasUnread = notifications.some((item) => item.id !== n.id && !item.read_at);
-            setHasUnread(stillHasUnread);
-            if (n.data?.action_url) {
-                router.visit(n.data.action_url);
-            }
-            return;
+            });
+        } else if (tipe === 'service_new') {
+            playNotificationSound('message');
+            toast.info(judul, { description: pesan });
+        } else if (tipe === 'service_waiting') {
+            playNotificationSound('message');
+            toast.warning(judul, { description: pesan, duration: 8000 });
+        } else if (tipe === 'service_completed' || tipe === 'service_approved') {
+            playNotificationSound('message');
+            toast.success(judul, { description: pesan });
+        } else if (tipe === 'service_cancelled') {
+            playNotificationSound('alert');
+            toast.error(judul, { description: pesan });
+        } else {
+            playNotificationSound('message');
+            toast(judul, { description: pesan });
         }
 
-        // Tandai dibaca ke database Laravel
+        const formattedNotif: DatabaseNotification = {
+            id: notification.id || Math.random().toString(),
+            data: notification.data || { type: 'system', message: pesan },
+            created_at: notification.created_at || new Date().toISOString(),
+            read_at: null,
+        };
+
+        setHasUnread(true);
+        setNotifications((prev) => [formattedNotif, ...prev]);
+    });
+
+    // 3. DENGARKAN BOOKING ONLINE BARU REAL-TIME VIA REVERB (Khusus yang punya izin sales.online_booking)
+    const { can } = usePermission();
+    const canManageBookings = can('sales.online_booking');
+
+    useEcho(
+        'admin.notifications',
+        '.booking.crud',
+        (e: any) => {
+            if (!canManageBookings || e?.action !== 'created' || !e?.booking) return;
+
+            const booking = e.booking;
+            const message = `${booking.customer_name} mem-booking ${booking.product_name} (${booking.booking_number}). Segera pisahkan unit di etalase.`;
+
+            playNotificationSound('booking');
+
+            toast.info('Booking Laptop Baru', {
+                duration: 10000,
+                description: message,
+                action: {
+                    label: 'Lihat Pesanan',
+                    onClick: () => router.visit('/sales/online'),
+                },
+            });
+
+            // Muat ulang notifikasi database asli agar UUID valid untuk ditandai dibaca / dihapus
+            router.reload({ only: ['notifications'] });
+        },
+        [canManageBookings],
+    );
+
+    const handleNotificationClick = (n: DatabaseNotification) => {
+        // Tandai dibaca ke database Laravel (backend otomatis redirect ke action_url jika ada)
         router.post(`/notifications/${n.id}/read`, {}, {
             preserveScroll: true,
             onSuccess: () => {
-                setNotifications(prev => prev.map(item => item.id === n.id ? { ...item, read_at: new Date().toISOString() } : item));
-                const stillHasUnread = notifications.some(item => item.id !== n.id && !item.read_at);
+                setNotifications((prev) =>
+                    prev.map((item) =>
+                        item.id === n.id ? { ...item, read_at: new Date().toISOString() } : item,
+                    ),
+                );
+                const stillHasUnread = notifications.some((item) => item.id !== n.id && !item.read_at);
                 setHasUnread(stillHasUnread);
-                
-                // Jika ini peringatan darurat chat, buka Modal Chat Global
-                if (n.data?.type === 'chat_alert') {
-                    // Ambil nomor HP dari payload chat_log
-                    const phone = (n.data as any).chat_log?.phone;
+
+                // Jika ini peringatan darurat chat atau pesan chat baru, buka Modal Chat Global
+                if (n.data?.type === 'chat_alert' || n.data?.type === 'chat_message') {
+                    const phone = (n.data as any).chat_log?.phone || (n.data as any).phone;
                     if (phone) {
                         window.dispatchEvent(new CustomEvent('open-global-chat', { detail: { phone } }));
                     }
-                } else if (n.data?.action_url) {
-                    router.visit(n.data.action_url);
                 }
-            }
+            },
         });
     };
 

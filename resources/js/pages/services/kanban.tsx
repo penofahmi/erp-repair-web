@@ -35,10 +35,7 @@ export default function KanbanPage({
             }
         }
 
-        router.reload({
-            preserveScroll: true,
-            preserveState: true,
-        });
+        router.reload();
     });
 
     return (

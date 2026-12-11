@@ -3,17 +3,19 @@
 namespace App\Exports;
 
 use App\Models\ServiceOrder;
+use Illuminate\Database\Eloquent\Builder;
 use Maatwebsite\Excel\Concerns\FromQuery;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithMapping;
-
-use Illuminate\Database\Eloquent\Builder;
 
 class ServiceOrderExport implements FromQuery, WithHeadings, WithMapping
 {
     public function query(): Builder
     {
-        return ServiceOrder::query()->with(['customer', 'device']);
+        return ServiceOrder::query()->with([
+            'customer' => fn ($q) => $q->withTrashed(),
+            'device' => fn ($q) => $q->withTrashed(),
+        ]);
     }
 
     public function headings(): array
@@ -38,17 +40,26 @@ class ServiceOrderExport implements FromQuery, WithHeadings, WithMapping
     {
         return [
             $service->order_number,
-            $service->customer->name,
-            $service->customer->phone,
-            $service->device->brand,
-            $service->device->model,
-            $service->complaint,
+            $this->escapeFormula($service->customer?->name ?? 'Pelanggan Dihapus'),
+            $this->escapeFormula($service->customer?->phone ?? '-'),
+            $this->escapeFormula($service->device?->brand ?? '-'),
+            $this->escapeFormula($service->device?->model ?? '-'),
+            $this->escapeFormula($service->complaint ?? '-'),
             $service->status->value,
             $service->estimated_cost,
             $service->down_payment,
             $service->final_cost,
-            $service->technician_notes,
-            $service->created_at->format('Y-m-d H:i:s'),
+            $this->escapeFormula($service->technician_notes ?? ''),
+            $service->created_at?->format('Y-m-d H:i:s') ?? '-',
         ];
+    }
+
+    protected function escapeFormula(string $value): string
+    {
+        if ($value !== '' && in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+            return "'".$value;
+        }
+
+        return $value;
     }
 }

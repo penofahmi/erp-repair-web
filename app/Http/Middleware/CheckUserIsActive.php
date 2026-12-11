@@ -5,6 +5,8 @@ namespace App\Http\Middleware;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Laravel\Sanctum\PersonalAccessToken;
+use Spatie\Permission\PermissionRegistrar;
 use Symfony\Component\HttpFoundation\Response;
 
 class CheckUserIsActive
@@ -19,12 +21,15 @@ class CheckUserIsActive
 
         if ($user && ! $user->is_active) {
             // Flush cache permission Spatie agar tidak ada sisa sesi
-            app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
+            app(PermissionRegistrar::class)->forgetCachedPermissions();
 
             // Mode Mobile API (Sanctum / JSON): langsung revoke token & kembalikan 403 JSON
             if ($request->expectsJson() || $request->is('api/*')) {
-                if (method_exists($user, 'currentAccessToken') && $user->currentAccessToken()) {
-                    $user->currentAccessToken()->delete();
+                if (method_exists($user, 'currentAccessToken')) {
+                    $token = $user->currentAccessToken();
+                    if ($token instanceof PersonalAccessToken) {
+                        $token->delete();
+                    }
                 }
 
                 return response()->json([

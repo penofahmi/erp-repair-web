@@ -1,4 +1,4 @@
-import { Link, usePage } from '@inertiajs/react';
+import { Link } from '@inertiajs/react';
 import {
     Eye,
     History,
@@ -32,6 +32,7 @@ import {
     TableRow,
 } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { usePermission } from '@/hooks/use-permission';
 import { formatIndonesianPhone } from '@/lib/utils';
 import type { Customer } from '@/types/customer';
 import type { PaginatedData } from '@/types/global';
@@ -48,8 +49,9 @@ export function CustomerTable({
     onViewDetail,
     onEdit,
 }: CustomerTableProps) {
-    const { auth } = usePage<any>().props;
-    const isAdmin = Boolean(auth?.user?.roles?.includes('administrator'));
+    const { can } = usePermission();
+    const canManage = can('customers.manage');
+    const canDelete = can('customers.delete');
 
     const [alertConfig, setAlertConfig] = useState<{
         open: boolean;
@@ -87,7 +89,12 @@ export function CustomerTable({
                     ) : (
                         customers.data.map((customer, idx) => {
                             const isLoyal = customer.service_orders_count >= 2;
-                            const cleanPhone = (customer.phone ?? '').replace(/\D/g, '');
+                            const rawDigits = (customer.phone ?? '').replace(/\D/g, '');
+                            const cleanPhone = rawDigits.startsWith('0')
+                                ? `62${rawDigits.slice(1)}`
+                                : rawDigits.startsWith('8')
+                                  ? `62${rawDigits}`
+                                  : rawDigits;
                             const waUrl = cleanPhone ? `https://wa.me/${cleanPhone}` : null;
 
                             return (
@@ -177,22 +184,24 @@ export function CustomerTable({
                                                 </TooltipContent>
                                             </Tooltip>
 
-                                            <Tooltip>
-                                                <TooltipTrigger asChild>
-                                                    <Button
-                                                        type="button"
-                                                        size="icon"
-                                                        variant="ghost"
-                                                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                                        onClick={() => onEdit(customer)}
-                                                    >
-                                                        <Pencil className="h-4 w-4" />
-                                                    </Button>
-                                                </TooltipTrigger>
-                                                <TooltipContent className="text-xs">
-                                                    Edit Pelanggan
-                                                </TooltipContent>
-                                            </Tooltip>
+                                            {canManage && (
+                                                <Tooltip>
+                                                    <TooltipTrigger asChild>
+                                                        <Button
+                                                            type="button"
+                                                            size="icon"
+                                                            variant="ghost"
+                                                            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                                            onClick={() => onEdit(customer)}
+                                                        >
+                                                            <Pencil className="h-4 w-4" />
+                                                        </Button>
+                                                    </TooltipTrigger>
+                                                    <TooltipContent className="text-xs">
+                                                        Edit Pelanggan
+                                                    </TooltipContent>
+                                                </Tooltip>
+                                            )}
 
                                             <DropdownMenu>
                                                 <DropdownMenuTrigger asChild>
@@ -233,7 +242,7 @@ export function CustomerTable({
                                                         </DropdownMenuItem>
                                                     )}
 
-                                                    {isAdmin && (
+                                                    {canDelete && (
                                                         <>
                                                             <DropdownMenuSeparator />
                                                             <DropdownMenuItem

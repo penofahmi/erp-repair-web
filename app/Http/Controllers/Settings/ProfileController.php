@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Settings;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Settings\ProfileDeleteRequest;
 use App\Http\Requests\Settings\ProfileUpdateRequest;
+use App\Models\User;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -50,8 +51,25 @@ class ProfileController extends Controller
     {
         $user = $request->user();
 
+        if ($user->hasRole('administrator')) {
+            $otherActiveAdmins = User::role('administrator')
+                ->where('is_active', true)
+                ->where('id', '!=', $user->id)
+                ->count();
+
+            if ($otherActiveAdmins === 0) {
+                Inertia::flash('toast', [
+                    'type' => 'error',
+                    'message' => 'Aksi ditolak! Anda adalah satu-satunya Administrator aktif di sistem.',
+                ]);
+
+                return to_route('profile.edit');
+            }
+        }
+
         Auth::logout();
 
+        $user->tokens()->delete();
         $user->delete();
 
         $request->session()->invalidate();

@@ -8,6 +8,7 @@ use App\Events\OnlineBookingBroadcast;
 use App\Models\OnlineBooking;
 use App\Models\Product;
 use App\Models\ProductImage;
+use App\Models\ProductVariant;
 use App\Models\StoreSetting;
 use App\Models\Testimonial;
 use App\Models\User;
@@ -17,6 +18,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -34,9 +36,7 @@ class LandingController extends Controller
      */
     private function formatCardProduct(Product $product): array
     {
-        $specs = collect([$product->processor, $product->ram, $product->storage, $product->vga])
-            ->filter()
-            ->join(' • ');
+        $variants = $product->relationLoaded('variants') ? $product->variants : $product->variants()->get();
 
         $primaryImage = $product->images->first()?->image_path ?? $product->image_path;
         $imagesCount = $product->images->count();
@@ -44,15 +44,52 @@ class LandingController extends Controller
             $imagesCount = 1;
         }
 
+        if ($variants->isEmpty()) {
+            $specs = collect([$product->processor, $product->ram, $product->storage, $product->vga])
+                ->filter()
+                ->join(' • ');
+
+            return [
+                'id' => $product->id,
+                'slug' => $product->slug,
+                'name' => $product->name,
+                'brand' => $product->brand,
+                'specs' => $specs ?: 'Spesifikasi tidak tersedia',
+                'price' => 'Rp '.number_format((float) $product->selling_price, 0, ',', '.'),
+                'status' => $product->status->value,
+                'warranty_days' => (int) $product->warranty_days,
+                'stock_qty' => $product->status === ProductStatus::READY ? max(1, (int) ($product->stock_qty ?? 1)) : 0,
+                'variants_count' => 1,
+                'image' => $primaryImage ? asset('storage/'.$primaryImage) : null,
+                'images_count' => $imagesCount,
+            ];
+        }
+
+        $readyVariants = $variants->filter(fn (ProductVariant $v) => $v->stock_qty > 0);
+        $pricingPool = $readyVariants->isNotEmpty() ? $readyVariants : $variants;
+        $minPrice = (float) $pricingPool->min('selling_price');
+        $maxPrice = (float) $pricingPool->max('selling_price');
+        $firstVariant = $pricingPool->sortBy('selling_price')->first() ?? $variants->first();
+
+        $specs = $variants->count() > 1
+            ? $variants->map(fn (ProductVariant $v) => $v->displayLabel())->unique()->take(3)->join(' • ')
+            : ($firstVariant->specSummary() ?: 'Spesifikasi tidak tersedia');
+
+        $formattedPrice = $maxPrice > $minPrice
+            ? 'Mulai Rp '.number_format($minPrice, 0, ',', '.')
+            : 'Rp '.number_format($minPrice, 0, ',', '.');
+
         return [
             'id' => $product->id,
             'slug' => $product->slug,
             'name' => $product->name,
             'brand' => $product->brand,
-            'specs' => $specs ?: 'Spesifikasi tidak tersedia',
-            'price' => 'Rp '.number_format((float) $product->selling_price, 0, ',', '.'),
+            'specs' => $specs,
+            'price' => $formattedPrice,
             'status' => $product->status->value,
             'warranty_days' => (int) $product->warranty_days,
+            'stock_qty' => (int) $variants->sum('stock_qty'),
+            'variants_count' => $variants->count(),
             'image' => $primaryImage ? asset('storage/'.$primaryImage) : null,
             'images_count' => $imagesCount,
         ];
@@ -64,7 +101,7 @@ class LandingController extends Controller
     public function index()
     {
         $products = Product::query()
-            ->with('images')
+            ->with(['images', 'variants'])
             ->orderByRaw("
                 CASE
                     WHEN status = 'ready' THEN 1
@@ -96,18 +133,25 @@ class LandingController extends Controller
      */
     public function catalog(Request $request)
     {
-        $query = Product::query()->with('images');
+        $query = Product::query()->with(['images', 'variants']);
 
         // Filter: Search
         if ($request->filled('q')) {
             $search = $request->q;
             $query->where(function ($q) use ($search) {
                 $q->where('name', 'like', "%{$search}%")
-                  ->orWhere('brand', 'like', "%{$search}%")
-                  ->orWhere('processor', 'like', "%{$search}%")
-                  ->orWhere('ram', 'like', "%{$search}%")
-                  ->orWhere('vga', 'like', "%{$search}%")
-                  ->orWhere('storage', 'like', "%{$search}%");
+                    ->orWhere('brand', 'like', "%{$search}%")
+                    ->orWhere('processor', 'like', "%{$search}%")
+                    ->orWhere('ram', 'like', "%{$search}%")
+                    ->orWhere('vga', 'like', "%{$search}%")
+                    ->orWhere('storage', 'like', "%{$search}%")
+                    ->orWhereHas('variants', function ($vq) use ($search) {
+                        $vq->where('label', 'like', "%{$search}%")
+                            ->orWhere('processor', 'like', "%{$search}%")
+                            ->orWhere('ram', 'like', "%{$search}%")
+                            ->orWhere('storage', 'like', "%{$search}%")
+                            ->orWhere('vga', 'like', "%{$search}%");
+                    });
             });
         }
 
@@ -161,7 +205,7 @@ class LandingController extends Controller
     public function showProduct(string $slug): Response
     {
         $product = Product::query()
-            ->with('images')
+            ->with(['images', 'variants'])
             ->where('slug', $slug)
             ->firstOrFail();
 
@@ -181,12 +225,28 @@ class LandingController extends Controller
             ]];
         }
 
+        $variants = $product->variants->map(fn (ProductVariant $v) => [
+            'id' => $v->id,
+            'label' => $v->displayLabel(),
+            'specs' => $v->specSummary() ?: 'Spesifikasi standar',
+            'processor' => $v->processor,
+            'ram' => $v->ram,
+            'storage' => $v->storage,
+            'vga' => $v->vga,
+            'condition_notes' => $v->condition_notes,
+            'price' => 'Rp '.number_format((float) $v->selling_price, 0, ',', '.'),
+            'raw_price' => (float) $v->selling_price,
+            'stock_qty' => (int) $v->stock_qty,
+            'booked_qty' => (int) $v->booked_qty,
+            'status' => $v->statusValue(),
+        ])->values()->all();
+
         $specs = collect([$product->processor, $product->ram, $product->storage, $product->vga])
             ->filter()
             ->join(' • ');
 
         $relatedProducts = Product::query()
-            ->with('images')
+            ->with(['images', 'variants'])
             ->where('id', '!=', $product->id)
             ->where('status', ProductStatus::READY)
             ->orderByRaw('CASE WHEN brand = ? THEN 0 ELSE 1 END', [$product->brand ?? ''])
@@ -212,6 +272,11 @@ class LandingController extends Controller
                 'price' => 'Rp '.number_format((float) $product->selling_price, 0, ',', '.'),
                 'raw_price' => (float) $product->selling_price,
                 'warranty_days' => (int) $product->warranty_days,
+                'stock_qty' => $product->variants->isNotEmpty()
+                    ? (int) $product->variants->sum('stock_qty')
+                    : ($product->status === ProductStatus::READY ? max(1, (int) ($product->stock_qty ?? 1)) : 0),
+                'variants_count' => max(1, count($variants)),
+                'variants' => $variants,
                 'status' => $product->status->value,
                 'image' => $gallery[0]['url'] ?? null,
                 'images_count' => count($gallery),
@@ -229,7 +294,8 @@ class LandingController extends Controller
     public function bookProduct(Request $request): RedirectResponse
     {
         $validated = $request->validate([
-            'product_id' => ['required', 'integer', 'exists:products,id'],
+            'product_id' => ['required', 'integer', Rule::exists('products', 'id')->whereNull('deleted_at')],
+            'product_variant_id' => ['nullable', 'integer', Rule::exists('product_variants', 'id')],
             'customer_name' => ['required', 'string', 'min:2', 'max:150'],
             'customer_phone' => ['required', 'string', 'min:9', 'max:25'],
         ], [
@@ -250,9 +316,31 @@ class LandingController extends Controller
         try {
             $result = DB::transaction(function () use ($validated, $normalizedPhone) {
                 $product = Product::lockForUpdate()->findOrFail($validated['product_id']);
+                $variantId = isset($validated['product_variant_id']) ? (int) $validated['product_variant_id'] : null;
 
-                if ($product->status !== ProductStatus::READY) {
-                    throw new \RuntimeException('Maaf, unit laptop ini baru saja di-booking atau terjual.');
+                if ($variantId) {
+                    $variant = ProductVariant::where('product_id', $product->id)
+                        ->lockForUpdate()
+                        ->find($variantId);
+
+                    if (! $variant) {
+                        throw new \RuntimeException('Varian spesifikasi yang dipilih tidak valid.');
+                    }
+                } else {
+                    $variant = $product->variants()
+                        ->where('stock_qty', '>', 0)
+                        ->orderBy('sort_order')
+                        ->orderBy('id')
+                        ->lockForUpdate()
+                        ->first();
+
+                    if (! $variant && ! $product->variants()->exists()) {
+                        $variant = $product->ensureDefaultVariant();
+                    }
+                }
+
+                if (! $variant || $variant->stock_qty < 1) {
+                    throw new \RuntimeException('Maaf, varian laptop ini baru saja di-booking atau terjual.');
                 }
 
                 $datePart = now()->format('Ymd');
@@ -274,17 +362,21 @@ class LandingController extends Controller
                 $booking = OnlineBooking::create([
                     'booking_number' => $bookingNumber,
                     'product_id' => $product->id,
+                    'product_variant_id' => $variant->id,
                     'customer_name' => trim($validated['customer_name']),
                     'customer_phone' => $normalizedPhone,
                     'status' => BookingStatus::PENDING,
                     'expires_at' => $expiresAt,
                 ]);
 
-                $product->update(['status' => ProductStatus::BOOKED]);
+                $variant->decrement('stock_qty', 1);
+                $variant->increment('booked_qty', 1);
+                $product->syncFromVariants();
 
                 return [
                     'booking' => $booking,
-                    'product' => $product,
+                    'product' => $product->fresh(),
+                    'variant' => $variant->fresh(),
                     'expires_at' => $expiresAt,
                 ];
             });
@@ -293,31 +385,40 @@ class LandingController extends Controller
             $booking = $result['booking'];
             /** @var Product $product */
             $product = $result['product'];
+            /** @var ProductVariant $variant */
+            $variant = $result['variant'];
             $expiresAt = $result['expires_at'];
+            $displayUnitName = $product->variants()->count() > 1
+                ? "{$product->name} ({$variant->displayLabel()})"
+                : $product->name;
 
             // Kirim notifikasi lonceng (database + Reverb broadcast) ke Administrator & Pegawai aktif
             // serta broadcast event real-time ke halaman /sales/online (aman bila Reverb sedang offline).
             try {
-                $recipients = User::role(['administrator', 'pegawai'])
-                    ->where('is_active', true)
+                $recipients = User::where('is_active', true)
+                    ->where(function ($q) {
+                        $q->whereHas('roles', fn ($qr) => $qr->where('name', 'administrator'))
+                            ->orWhereHas('roles.permissions', fn ($qp) => $qp->where('name', 'sales.online_booking'))
+                            ->orWhereHas('permissions', fn ($qp) => $qp->where('name', 'sales.online_booking'));
+                    })
                     ->get();
 
                 if ($recipients->isNotEmpty()) {
                     Notification::send(
                         $recipients,
-                        new OnlineBookingNotification($booking, $product->name)
+                        new OnlineBookingNotification($booking, $displayUnitName)
                     );
                 }
 
-                broadcast(new OnlineBookingBroadcast($booking, 'created', $product->name));
+                broadcast(new OnlineBookingBroadcast($booking, 'created', $displayUnitName));
             } catch (\Throwable $notifyError) {
                 Log::warning('Gagal mengirim notifikasi real-time booking online: '.$notifyError->getMessage());
             }
 
             Inertia::flash('booking_success', [
                 'booking_number' => $booking->booking_number,
-                'product_name' => $product->name,
-                'product_price' => 'Rp '.number_format((float) $product->selling_price, 0, ',', '.'),
+                'product_name' => $displayUnitName,
+                'product_price' => 'Rp '.number_format((float) $variant->selling_price, 0, ',', '.'),
                 'customer_name' => $booking->customer_name,
                 'customer_phone' => $booking->customer_phone,
                 'expires_at' => $expiresAt->translatedFormat('d M Y, H:i').' WIB',
@@ -327,10 +428,16 @@ class LandingController extends Controller
                 'type' => 'success',
                 'message' => "Booking {$booking->booking_number} berhasil! Unit diamankan selama 24 jam.",
             ]);
-        } catch (\Exception $e) {
+        } catch (\RuntimeException $e) {
             Inertia::flash('toast', [
                 'type' => 'error',
                 'message' => $e->getMessage(),
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('Gagal memproses booking online publik: '.$e->getMessage());
+            Inertia::flash('toast', [
+                'type' => 'error',
+                'message' => 'Gagal memproses booking saat ini. Silakan coba lagi atau hubungi admin via WhatsApp.',
             ]);
         }
 

@@ -1,3 +1,4 @@
+import axios from 'axios';
 import {
     Laptop,
     LayoutGrid,
@@ -45,14 +46,29 @@ export function PosCatalog({
             maximumFractionDigits: 0,
         }).format(angka);
 
-    const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const handleKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
         if (e.key === 'Enter' && searchQuery.trim() !== '') {
-            const totalMatches = filteredProducts.length + filteredSpareparts.length;
+            e.preventDefault();
+            let productsToCheck = filteredProducts;
+            let sparepartsToCheck = filteredSpareparts;
+
+            try {
+                const [prodRes, spareRes] = await Promise.all([
+                    axios.get(`/api/products/search?q=${encodeURIComponent(searchQuery.trim())}`),
+                    axios.get(`/api/spare-parts/search?q=${encodeURIComponent(searchQuery.trim())}`),
+                ]);
+                productsToCheck = Array.isArray(prodRes.data) ? prodRes.data : [];
+                sparepartsToCheck = Array.isArray(spareRes.data) ? spareRes.data : [];
+            } catch {
+                // fallback to current filtered list
+            }
+
+            const totalMatches = productsToCheck.length + sparepartsToCheck.length;
             if (totalMatches === 1) {
-                if (filteredProducts.length === 1) {
-                    addToCart({ ...filteredProducts[0], type: 'product' });
-                } else if (filteredSpareparts.length === 1) {
-                    addToCart({ ...filteredSpareparts[0], type: 'sparepart' });
+                if (productsToCheck.length === 1) {
+                    addToCart({ ...productsToCheck[0], type: 'product' });
+                } else if (sparepartsToCheck.length === 1) {
+                    addToCart({ ...sparepartsToCheck[0], type: 'sparepart' });
                 }
                 setSearchQuery('');
             } else if (totalMatches > 1) {
@@ -205,12 +221,25 @@ function CatalogSection({
 
     const renderStockBadge = (item: any, isOutOfStock: boolean, isLowStock: boolean) => {
         if (type === 'product') {
+            const specText =
+                [item.processor, item.ram, item.storage].filter(Boolean).join(' • ') ||
+                item.brand ||
+                'Unit Laptop';
+            const stockCount = Number(item.stock ?? 1);
             return (
-                <Badge variant="secondary" className="max-w-full truncate text-xs font-normal">
-                    {[item.ram, item.storage].filter(Boolean).join(' • ') ||
-                        item.brand ||
-                        'Unit Laptop'}
-                </Badge>
+                <>
+                    <Badge variant="secondary" className="max-w-full truncate text-xs font-normal">
+                        {specText}
+                    </Badge>
+                    {stockCount > 1 && (
+                        <Badge
+                            variant="outline"
+                            className="border-emerald-200 bg-emerald-50 text-xs font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                        >
+                            Stok: {stockCount}
+                        </Badge>
+                    )}
+                </>
             );
         }
         if (item.is_always_indent) {
@@ -273,12 +302,16 @@ function CatalogSection({
                             Number(item.stock) > 0 &&
                             Number(item.stock) <= 5;
                         const inCartItem = (cart as CartItem[]).find(
-                            (c) => c.id === item.id && c.type === type,
+                            (c) =>
+                                c.id === item.id &&
+                                c.type === type &&
+                                (type !== 'product' ||
+                                    (c.variant_id ?? null) === (item.variant_id ?? null)),
                         );
 
                         return (
                             <button
-                                key={`${type}-${item.id}`}
+                                key={`${type}-${item.id}-${item.variant_id ?? 0}`}
                                 type="button"
                                 disabled={isOutOfStock}
                                 onClick={() => addToCart({ ...item, type })}
@@ -331,12 +364,16 @@ function CatalogSection({
                             Number(item.stock) > 0 &&
                             Number(item.stock) <= 5;
                         const inCartItem = (cart as CartItem[]).find(
-                            (c) => c.id === item.id && c.type === type,
+                            (c) =>
+                                c.id === item.id &&
+                                c.type === type &&
+                                (type !== 'product' ||
+                                    (c.variant_id ?? null) === (item.variant_id ?? null)),
                         );
 
                         return (
                             <button
-                                key={`${type}-${item.id}`}
+                                key={`${type}-${item.id}-${item.variant_id ?? 0}`}
                                 type="button"
                                 disabled={isOutOfStock}
                                 onClick={() => addToCart({ ...item, type })}

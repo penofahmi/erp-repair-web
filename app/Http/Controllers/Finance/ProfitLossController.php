@@ -18,14 +18,15 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 class ProfitLossController extends Controller
 {
     /**
-     * Tampilkan Laporan Laba Rugi Tahunan lengkap dengan pemilih tahun, grafik 12 bulan, dan breakdown kategori.
+     * Tampilkan Laporan Laba Rugi Tahunan lengkap dengan induk pemasukan (Servis, Penjualan, Lainnya),
+     * grafik 12 bulan, dan breakdown kategori.
      */
     public function index(Request $request): Response
     {
-        $year = (int) $request->input('year', Carbon::now()->year);
+        $year = $this->resolveYear($request);
         $data = $this->buildReportData($year);
 
-        return Inertia::render('finance/profit-loss/report', $data);
+        return Inertia::render('finance/profit-loss/index', $data);
     }
 
     /**
@@ -33,34 +34,59 @@ class ProfitLossController extends Controller
      */
     public function export(Request $request): StreamedResponse
     {
-        $year = (int) $request->input('year', Carbon::now()->year);
+        $year = $this->resolveYear($request);
         $data = $this->buildReportData($year);
+        $storeName = strtoupper((string) (StoreSetting::first()?->store_name ?: config('app.name', 'Anugerah Computer')));
 
         $filename = "Laporan_Laba_Rugi_{$year}.csv";
 
-        return response()->streamDownload(function () use ($data, $year) {
+        return response()->streamDownload(function () use ($data, $year, $storeName) {
             $handle = fopen('php://output', 'w');
             fwrite($handle, "\xEF\xBB\xBF");
 
-            fputcsv($handle, ["LAPORAN LABA RUGI TAHUN {$year} - ANUGERAH COMPUTER"]);
+            fputcsv($handle, ["LAPORAN LABA RUGI TAHUN {$year} - {$storeName}"]);
             fputcsv($handle, []);
-            fputcsv($handle, ['Bulan', 'Pemasukan (Rp)', 'Pengeluaran (Rp)', 'Laba / Rugi Bersih (Rp)']);
+            fputcsv($handle, [
+                'Bulan',
+                'Pemasukan Servis (Rp)',
+                'Pemasukan Penjualan (Rp)',
+                'Pemasukan Lainnya (Rp)',
+                'Total Pemasukan (Rp)',
+                'Total Pengeluaran (Rp)',
+                'Laba / Rugi Bersih (Rp)',
+            ]);
 
             foreach ($data['reports'] as $row) {
                 fputcsv($handle, [
                     $row['month'],
+                    $row['service_income'],
+                    $row['sales_income'],
+                    $row['other_income'],
                     $row['income'],
                     $row['expense'],
                     $row['profit'],
                 ]);
             }
 
+            $serviceTotal = collect($data['income_groups'])->firstWhere('key', 'service')['total'] ?? 0;
+            $salesTotal = collect($data['income_groups'])->firstWhere('key', 'sales')['total'] ?? 0;
+            $otherTotal = collect($data['income_groups'])->firstWhere('key', 'other')['total'] ?? 0;
+
             fputcsv($handle, [
                 'TOTAL TAHUNAN',
+                $serviceTotal,
+                $salesTotal,
+                $otherTotal,
                 $data['summary']['total_income'],
                 $data['summary']['total_expense'],
                 $data['summary']['total_profit'],
             ]);
+
+            fputcsv($handle, []);
+            fputcsv($handle, ['INDUK PEMASUKAN', 'Transaksi', 'Proporsi (%)', 'Total (Rp)']);
+            foreach ($data['income_groups'] as $group) {
+                fputcsv($handle, [$group['label'], $group['count'], $group['percentage'], $group['total']]);
+            }
 
             fputcsv($handle, []);
             fputcsv($handle, ['RINCIAN PER KATEGORI', 'Tipe', 'Total (Rp)']);
@@ -82,7 +108,7 @@ class ProfitLossController extends Controller
      */
     public function exportPdf(Request $request): HttpResponse
     {
-        $year = (int) $request->input('year', Carbon::now()->year);
+        $year = $this->resolveYear($request);
         $data = $this->buildReportData($year);
         $store = StoreSetting::first();
 
@@ -95,21 +121,44 @@ class ProfitLossController extends Controller
         return $pdf->stream("Laporan_Laba_Rugi_{$year}.pdf");
     }
 
+    protected function resolveYear(Request $request): int
+    {
+        $rawYear = (int) $request->input('year', Carbon::now()->year);
+
+        return ($rawYear >= 2000 && $rawYear <= 2100) ? $rawYear : (int) Carbon::now()->year;
+    }
+
     /**
-     * Susun data 12 bulan lengkap, breakdown per kategori, summary, dan daftar tahun tersedia.
+     * Susun data 12 bulan lengkap, induk pemasukan (Servis/Penjualan/Lainnya), breakdown kategori, & summary.
      */
     protected function buildReportData(int $year): array
     {
-        // 1. Agregasi per bulan (1..12)
-        $monthlyRaw = Transaction::select(
-            DB::raw('MONTH(transaction_date) as month'),
-            DB::raw("SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END) as income"),
-            DB::raw("SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END) as expense")
-        )
+        $isSqlite = DB::getDriverName() === 'sqlite';
+        $monthExpr = $isSqlite ? "CAST(strftime('%m', transaction_date) AS INTEGER)" : 'MONTH(transaction_date)';
+        $yearExpr = $isSqlite ? "CAST(strftime('%Y', transaction_date) AS INTEGER)" : 'YEAR(transaction_date)';
+
+        $serviceCats = TransactionCategory::serviceIncomeValues();
+        $salesCats = TransactionCategory::salesIncomeValues();
+        $allKnownCats = array_merge($serviceCats, $salesCats);
+
+        $servicePlaceholders = implode(',', array_fill(0, count($serviceCats), '?'));
+        $salesPlaceholders = implode(',', array_fill(0, count($salesCats), '?'));
+        $knownPlaceholders = implode(',', array_fill(0, count($allKnownCats), '?'));
+
+        // 1. Agregasi per bulan (1..12) termasuk rincian Induk Pemasukan
+        $monthlyRaw = Transaction::query()
+            ->selectRaw("
+                {$monthExpr} as month,
+                COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) as income,
+                COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) as expense,
+                COALESCE(SUM(CASE WHEN type = 'income' AND category IN ({$servicePlaceholders}) THEN amount ELSE 0 END), 0) as service_income,
+                COALESCE(SUM(CASE WHEN type = 'income' AND category IN ({$salesPlaceholders}) THEN amount ELSE 0 END), 0) as sales_income,
+                COALESCE(SUM(CASE WHEN type = 'income' AND category NOT IN ({$knownPlaceholders}) THEN amount ELSE 0 END), 0) as other_income
+            ", array_merge($serviceCats, $salesCats, $allKnownCats))
             ->whereYear('transaction_date', $year)
-            ->groupBy(DB::raw('MONTH(transaction_date)'))
+            ->groupBy(DB::raw($monthExpr))
             ->get()
-            ->keyBy('month');
+            ->keyBy(fn ($r) => (int) $r->month);
 
         $reports = [];
         for ($m = 1; $m <= 12; $m++) {
@@ -122,6 +171,9 @@ class ProfitLossController extends Controller
                 'short_month' => Carbon::create($year, $m, 1)->translatedFormat('M'),
                 'month_number' => $m,
                 'income' => $income,
+                'service_income' => (float) ($row->service_income ?? 0),
+                'sales_income' => (float) ($row->sales_income ?? 0),
+                'other_income' => (float) ($row->other_income ?? 0),
                 'expense' => $expense,
                 'profit' => $income - $expense,
             ];
@@ -142,6 +194,33 @@ class ProfitLossController extends Controller
         $incomesByCategory = [];
         $expensesByCategory = [];
 
+        $groupedIncomes = [
+            'service' => [
+                'key' => 'service',
+                'label' => 'Servis',
+                'total' => 0.0,
+                'count' => 0,
+                'percentage' => 0.0,
+                'subcategories' => [],
+            ],
+            'sales' => [
+                'key' => 'sales',
+                'label' => 'Penjualan',
+                'total' => 0.0,
+                'count' => 0,
+                'percentage' => 0.0,
+                'subcategories' => [],
+            ],
+            'other' => [
+                'key' => 'other',
+                'label' => 'Lainnya',
+                'total' => 0.0,
+                'count' => 0,
+                'percentage' => 0.0,
+                'subcategories' => [],
+            ],
+        ];
+
         foreach ($categoryRaw as $item) {
             $catValue = $item->category instanceof TransactionCategory ? $item->category->value : (string) $item->category;
             $catEnum = TransactionCategory::tryFrom($catValue);
@@ -155,6 +234,10 @@ class ProfitLossController extends Controller
             $typeVal = is_object($item->type) ? $item->type->value : (string) $item->type;
             if ($typeVal === 'income') {
                 $incomesByCategory[] = $entry;
+                $groupKey = $catEnum ? $catEnum->incomeGroup() : 'other';
+                $groupedIncomes[$groupKey]['total'] += $entry['total'];
+                $groupedIncomes[$groupKey]['count'] += $entry['count'];
+                $groupedIncomes[$groupKey]['subcategories'][] = $entry;
             } else {
                 $expensesByCategory[] = $entry;
             }
@@ -166,8 +249,15 @@ class ProfitLossController extends Controller
         $totalProfit = $totalIncome - $totalExpense;
         $profitMargin = $totalIncome > 0 ? round(($totalProfit / $totalIncome) * 100, 1) : 0.0;
 
+        foreach ($groupedIncomes as &$group) {
+            $group['percentage'] = $totalIncome > 0
+                ? round(($group['total'] / $totalIncome) * 100, 1)
+                : 0.0;
+        }
+        unset($group);
+
         // 4. Daftar tahun yang tersedia (minimal 3 tahun terakhir + tahun data)
-        $dbYears = Transaction::selectRaw('DISTINCT YEAR(transaction_date) as y')
+        $dbYears = Transaction::selectRaw("DISTINCT {$yearExpr} as y")
             ->pluck('y')
             ->filter()
             ->map(fn ($y) => (int) $y)
@@ -190,6 +280,7 @@ class ProfitLossController extends Controller
                 'total_profit' => $totalProfit,
                 'profit_margin' => $profitMargin,
             ],
+            'income_groups' => array_values($groupedIncomes),
             'category_breakdown' => [
                 'incomes' => $incomesByCategory,
                 'expenses' => $expensesByCategory,

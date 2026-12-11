@@ -93,8 +93,8 @@ export default function Security({
             <div className="max-w-xl space-y-6">
                 <Heading
                     variant="small"
-                    title="Update Password"
-                    description="Perbarui password akun Anda secara berkala (minimal 8 karakter) untuk menjaga keamanan akun."
+                    title="Ubah Password"
+                    description="Gunakan password minimal 8 karakter untuk menjaga keamanan akun."
                 />
 
                 <form onSubmit={handleUpdatePassword} className="space-y-5">
@@ -183,8 +183,8 @@ export default function Security({
                 <div className="space-y-6">
                     <Heading
                         variant="small"
-                        title="Two-factor authentication"
-                        description="Mengaktifkan two-factor authentication untuk meningkatkan keamanan akun Anda"
+                        title="Autentikasi Dua Faktor"
+                        description="Tambahkan lapisan keamanan ekstra saat login menggunakan aplikasi autentikator."
                     />
                     {twoFactorEnabled ? (
                         <div className="flex flex-col items-start justify-start space-y-4">

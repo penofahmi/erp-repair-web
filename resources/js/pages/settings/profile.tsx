@@ -19,15 +19,15 @@ export default function Profile({
 
     return (
         <>
-            <Head title="Pengaturan Profile" />
+            <Head title="Pengaturan Profil" />
 
-            <h1 className="sr-only">Pengaturan Profile</h1>
+            <h1 className="sr-only">Pengaturan Profil</h1>
 
             <div className="space-y-6 max-w-xl">
                 <Heading
                     variant="small"
-                    title="Informasi Profile"
-                    description="Update informasi profile dan alamat email akun Anda"
+                    title="Informasi Profil"
+                    description="Perbarui nama dan alamat email akun Anda."
                 />
 
                 <Form
@@ -122,7 +122,7 @@ export default function Profile({
 Profile.layout = {
     breadcrumbs: [
         {
-            title: 'Pengaturan Profile',
+            title: 'Pengaturan Profil',
             href: edit(),
         },
     ],

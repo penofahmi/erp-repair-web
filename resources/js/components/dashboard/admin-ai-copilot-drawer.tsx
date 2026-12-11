@@ -1,4 +1,3 @@
-import { usePage } from '@inertiajs/react';
 import axios from 'axios';
 import { Bot, Loader2, RotateCcw, Send, Sparkles, User, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -9,6 +8,7 @@ import remarkGfm from 'remark-gfm';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { formatRoleLabel, usePermission } from '@/hooks/use-permission';
 
 interface CopilotMessage {
     role: 'user' | 'assistant';
@@ -16,11 +16,9 @@ interface CopilotMessage {
 }
 
 export function AdminAiCopilotDrawer() {
-    const { auth } = usePage<any>().props;
-    const roles: string[] = auth?.user?.roles ?? [];
-    const isAdmin = roles.includes('administrator');
-    const canViewFinance = isAdmin || roles.includes('pegawai');
-    const roleLabel = isAdmin ? 'Administrator' : canViewFinance ? 'Kasir / Pegawai' : 'Teknisi';
+    const { can, roles } = usePermission();
+    const canViewFinance = can('dashboard.view_finance');
+    const roleLabel = roles.length > 0 ? formatRoleLabel(roles[0]) : 'Staf';
 
     const welcomeMessage: CopilotMessage = {
         role: 'assistant',
@@ -137,7 +135,7 @@ export function AdminAiCopilotDrawer() {
                                           </Badge>
                                       </div>
                                       <p className="text-xs text-muted-foreground">
-                                          Asisten data toko real-time (Read-Only)
+                                          Asisten data toko real-time
                                       </p>
                                   </div>
                               </div>

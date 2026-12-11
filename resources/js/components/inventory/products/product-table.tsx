@@ -1,10 +1,11 @@
-import { usePage } from '@inertiajs/react';
+import { Link } from '@inertiajs/react';
 import {
     ChevronLeft,
     ChevronRight,
     ExternalLink,
     Eye,
     Image as ImageIcon,
+    Layers,
     Pencil,
     ShieldCheck,
     Trash2,
@@ -23,20 +24,20 @@ import {
 import Pagination from '@/components/ui/pagination';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { usePermission } from '@/hooks/use-permission';
+import { edit as editProduct } from '@/routes/products';
 import type { PaginatedData } from '@/types/global';
 import type { Product } from '@/types/product';
 import { ProductAlert } from './product-alert';
-import { ProductForm } from './product-form';
 
 export function ProductTable({ products }: { products: PaginatedData<Product> }) {
-    const { auth } = usePage<any>().props;
-    const roles: string[] = auth?.user?.roles ?? [];
-    const isAdmin = roles.includes('administrator');
-    const canManage = isAdmin || roles.includes('pegawai');
+    const { can } = usePermission();
+    const canViewCostPrice = can('inventory.view_cost_price');
+    const canManage = can('inventory.products.manage');
+    const canDelete = can('inventory.products.delete');
 
     const [previewProduct, setPreviewProduct] = useState<Product | null>(null);
     const [previewImageIdx, setPreviewImageIdx] = useState(0);
-    const [editProduct, setEditProduct] = useState<Product | null>(null);
 
     const openPreview = (p: Product) => {
         setPreviewImageIdx(0);
@@ -61,6 +62,7 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
         }
         return [];
     };
+
     const [alertConfig, setAlertConfig] = useState<{
         open: boolean;
         type: 'delete' | null;
@@ -71,21 +73,21 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
         setAlertConfig({ open: true, type, product });
     };
 
-    const formatRupiah = (angka: string | number | null) =>
+    const formatRupiah = (angka: string | number | null | undefined) =>
         new Intl.NumberFormat('id-ID', {
             style: 'currency',
             currency: 'IDR',
             maximumFractionDigits: 0,
         }).format(Number(angka ?? 0));
 
-    const getStatusBadge = (status: Product['status']) => {
+    const getStatusBadge = (status: Product['status'], stockQty?: number) => {
         if (status === 'ready') {
             return (
                 <Badge
                     variant="outline"
                     className="border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
                 >
-                    Tersedia
+                    Ready{stockQty && stockQty > 1 ? ` • ${stockQty} unit` : ''}
                 </Badge>
             );
         }
@@ -106,7 +108,7 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
         );
     };
 
-    const colSpan = 5 + (isAdmin ? 1 : 0);
+    const colSpan = 5 + (canViewCostPrice ? 1 : 0);
 
     return (
         <TooltipProvider>
@@ -114,10 +116,10 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
                 <TableHeader className="bg-muted/50">
                     <TableRow>
                         <TableHead className="w-[80px] text-center">Foto</TableHead>
-                        <TableHead>Produk &amp; Spesifikasi</TableHead>
-                        {isAdmin && <TableHead>HPP (Modal)</TableHead>}
+                        <TableHead>Produk &amp; Varian Spesifikasi</TableHead>
+                        {canViewCostPrice && <TableHead>Harga Modal</TableHead>}
                         <TableHead>Harga Jual</TableHead>
-                        <TableHead className="text-center">Status</TableHead>
+                        <TableHead className="text-center">Stok &amp; Status</TableHead>
                         <TableHead className="w-[120px] text-right">Aksi</TableHead>
                     </TableRow>
                 </TableHeader>
@@ -130,9 +132,15 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
                         </TableRow>
                     ) : (
                         products.data.map((p) => {
+                            const variants = p.variants ?? [];
+                            const isMultiVariant = variants.length > 1;
+                            const minSell = p.min_selling_price ?? Number(p.selling_price);
+                            const maxSell = p.max_selling_price ?? Number(p.selling_price);
+                            const minCost = p.min_purchase_price ?? (p.purchase_price !== null ? Number(p.purchase_price) : null);
+                            const maxCost = p.max_purchase_price ?? minCost;
                             const margin =
-                                p.purchase_price !== null
-                                    ? Number(p.selling_price) - Number(p.purchase_price)
+                                !isMultiVariant && minCost !== null
+                                    ? minSell - minCost
                                     : null;
                             const specs = [p.brand, p.processor, p.ram, p.storage, p.vga]
                                 .filter(Boolean)
@@ -162,17 +170,45 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
                                             )}
                                         </button>
                                     </TableCell>
-                                    <TableCell className="max-w-[300px]">
-                                        <button
-                                            type="button"
-                                            onClick={() => openPreview(p)}
-                                            className="text-left text-sm font-semibold text-foreground hover:text-primary hover:underline"
-                                        >
-                                            {p.name}
-                                        </button>
-                                        <div className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
-                                            {specs || 'Spesifikasi belum dilengkapi'}
+                                    <TableCell className="max-w-[340px]">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                onClick={() => openPreview(p)}
+                                                className="text-left text-sm font-semibold text-foreground hover:text-primary hover:underline"
+                                            >
+                                                {p.name}
+                                            </button>
+                                            {isMultiVariant && (
+                                                <Badge variant="secondary" className="gap-1 text-xs font-normal">
+                                                    <Layers className="h-3 w-3" />
+                                                    {variants.length} Varian
+                                                </Badge>
+                                            )}
                                         </div>
+
+                                        {isMultiVariant ? (
+                                            <div className="mt-1 flex flex-wrap gap-1">
+                                                {variants.slice(0, 3).map((v) => (
+                                                    <span
+                                                        key={v.id}
+                                                        className="inline-flex items-center rounded border bg-muted/50 px-1.5 py-0.5 text-xs text-muted-foreground"
+                                                    >
+                                                        {v.display_label} • {v.stock_qty}
+                                                    </span>
+                                                ))}
+                                                {variants.length > 3 && (
+                                                    <span className="text-xs text-muted-foreground">
+                                                        +{variants.length - 3} lainnya
+                                                    </span>
+                                                )}
+                                            </div>
+                                        ) : (
+                                            <div className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
+                                                {specs || 'Spesifikasi belum dilengkapi'}
+                                            </div>
+                                        )}
+
                                         {p.warranty_days > 0 && (
                                             <div className="mt-1 inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
                                                 <ShieldCheck className="h-3 w-3" />
@@ -180,10 +216,12 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
                                             </div>
                                         )}
                                     </TableCell>
-                                    {isAdmin && (
+                                    {canViewCostPrice && (
                                         <TableCell>
                                             <div className="font-mono text-sm text-foreground">
-                                                {formatRupiah(p.purchase_price)}
+                                                {minCost !== null && maxCost !== null && maxCost > minCost
+                                                    ? `${formatRupiah(minCost)} – ${formatRupiah(maxCost)}`
+                                                    : formatRupiah(minCost)}
                                             </div>
                                             {margin !== null && (
                                                 <div
@@ -201,10 +239,30 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
                                     )}
                                     <TableCell>
                                         <div className="font-mono text-sm font-bold text-blue-600 dark:text-blue-400">
-                                            {formatRupiah(p.selling_price)}
+                                            {maxSell > minSell
+                                                ? `${formatRupiah(minSell)} – ${formatRupiah(maxSell)}`
+                                                : formatRupiah(minSell)}
                                         </div>
                                     </TableCell>
-                                    <TableCell className="text-center">{getStatusBadge(p.status)}</TableCell>
+                                    <TableCell className="text-center">
+                                        <div className="flex flex-col items-center gap-1">
+                                            {getStatusBadge(p.status, p.stock_qty)}
+                                            {((p.booked_qty ?? 0) > 0 || (p.sold_qty ?? 0) > 0) && (
+                                                <span className="text-xs text-muted-foreground">
+                                                    {[
+                                                        (p.booked_qty ?? 0) > 0
+                                                            ? `${p.booked_qty} booking`
+                                                            : null,
+                                                        (p.sold_qty ?? 0) > 0
+                                                            ? `${p.sold_qty} terjual`
+                                                            : null,
+                                                    ]
+                                                        .filter(Boolean)
+                                                        .join(' • ')}
+                                                </span>
+                                            )}
+                                        </div>
+                                    </TableCell>
                                     <TableCell className="text-right">
                                         <div className="flex items-center justify-end gap-1">
                                             <Tooltip>
@@ -220,7 +278,7 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
                                                     </Button>
                                                 </TooltipTrigger>
                                                 <TooltipContent className="text-xs">
-                                                    Lihat Detail Unit
+                                                    Detail Produk
                                                 </TooltipContent>
                                             </Tooltip>
 
@@ -228,13 +286,14 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
                                                 <Tooltip>
                                                     <TooltipTrigger asChild>
                                                         <Button
-                                                            type="button"
                                                             size="icon"
                                                             variant="ghost"
                                                             className="h-8 w-8 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40"
-                                                            onClick={() => setEditProduct(p)}
+                                                            asChild
                                                         >
-                                                            <Pencil className="h-4 w-4" />
+                                                            <Link href={editProduct.url(p.id)}>
+                                                                <Pencil className="h-4 w-4" />
+                                                            </Link>
                                                         </Button>
                                                     </TooltipTrigger>
                                                     <TooltipContent className="text-xs">
@@ -243,7 +302,7 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
                                                 </Tooltip>
                                             )}
 
-                                            {isAdmin && (
+                                            {canDelete && (
                                                 <Tooltip>
                                                     <TooltipTrigger asChild>
                                                         <Button
@@ -277,22 +336,23 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
                 total={products.total}
             />
 
-            {/* Modal Preview Unit */}
+            {/* Modal Preview Unit & Varian */}
             <Dialog
                 open={Boolean(previewProduct)}
                 onOpenChange={(val) => !val && setPreviewProduct(null)}
             >
-                <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[600px]">
+                <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[640px]">
                     {previewProduct && (() => {
                         const gallery = getProductGallery(previewProduct);
                         const activeImg = gallery[previewImageIdx] ?? gallery[0] ?? null;
+                        const previewVariants = previewProduct.variants ?? [];
 
                         return (
                             <>
                                 <DialogHeader>
                                     <div className="flex items-center justify-between gap-2 pr-6">
                                         <DialogTitle className="text-base">{previewProduct.name}</DialogTitle>
-                                        {getStatusBadge(previewProduct.status)}
+                                        {getStatusBadge(previewProduct.status, previewProduct.stock_qty)}
                                     </div>
                                     <DialogDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
                                         <span>
@@ -386,70 +446,68 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
                                             )}
                                         </div>
                                     ) : (
-                                        <div className="flex h-36 items-center justify-center rounded-lg border bg-muted/40 text-xs text-muted-foreground">
+                                        <div className="flex h-32 items-center justify-center rounded-lg border bg-muted/40 text-xs text-muted-foreground">
                                             <ImageIcon className="mr-2 h-5 w-5 opacity-50" />
-                                            Belum ada foto unit
+                                            Belum ada foto produk
                                         </div>
                                     )}
 
-                                    <div className="grid grid-cols-2 gap-3 text-xs">
-                                        <div className="rounded-lg border p-2.5">
-                                            <div className="text-muted-foreground">Prosesor</div>
-                                            <div className="mt-0.5 font-medium text-foreground">
-                                                {previewProduct.processor || '-'}
-                                            </div>
+                                    {/* Daftar Varian Spesifikasi */}
+                                    <div className="space-y-2">
+                                        <div className="text-xs font-semibold text-foreground">
+                                            Daftar Varian Spesifikasi ({previewVariants.length})
                                         </div>
-                                        <div className="rounded-lg border p-2.5">
-                                            <div className="text-muted-foreground">RAM</div>
-                                            <div className="mt-0.5 font-medium text-foreground">
-                                                {previewProduct.ram || '-'}
-                                            </div>
-                                        </div>
-                                        <div className="rounded-lg border p-2.5">
-                                            <div className="text-muted-foreground">Storage</div>
-                                            <div className="mt-0.5 font-medium text-foreground">
-                                                {previewProduct.storage || '-'}
-                                            </div>
-                                        </div>
-                                        <div className="rounded-lg border p-2.5">
-                                            <div className="text-muted-foreground">VGA / Grafis</div>
-                                            <div className="mt-0.5 font-medium text-foreground">
-                                                {previewProduct.vga || '-'}
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div className="flex items-center justify-between rounded-lg border bg-muted/40 p-3">
-                                        <div>
-                                            <div className="text-xs text-muted-foreground">Harga Jual</div>
-                                            <div className="font-mono text-lg font-bold text-blue-600 dark:text-blue-400">
-                                                {formatRupiah(previewProduct.selling_price)}
-                                            </div>
-                                        </div>
-                                        {isAdmin && previewProduct.purchase_price !== null && (
-                                            <div className="text-right">
-                                                <div className="text-xs text-muted-foreground">
-                                                    HPP / Est. Margin
-                                                </div>
-                                                <div className="font-mono text-sm font-medium text-foreground">
-                                                    {formatRupiah(previewProduct.purchase_price)} (
-                                                    <span className="text-emerald-600 dark:text-emerald-400">
-                                                        +
-                                                        {formatRupiah(
-                                                            Number(previewProduct.selling_price) -
-                                                                Number(previewProduct.purchase_price),
+                                        <div className="space-y-2">
+                                            {previewVariants.map((v) => (
+                                                <div
+                                                    key={v.id}
+                                                    className="flex flex-col justify-between gap-2 rounded-lg border bg-muted/20 p-3 text-xs sm:flex-row sm:items-center"
+                                                >
+                                                    <div className="space-y-0.5">
+                                                        <div className="font-semibold text-foreground">
+                                                            {v.display_label}
+                                                        </div>
+                                                        <div className="text-muted-foreground">
+                                                            {v.specs || 'Spesifikasi standar'}
+                                                        </div>
+                                                        {v.condition_notes && (
+                                                            <div className="text-muted-foreground">
+                                                                {v.condition_notes}
+                                                            </div>
                                                         )}
-                                                    </span>
-                                                    )
+                                                    </div>
+                                                    <div className="flex shrink-0 flex-col items-start gap-1 sm:items-end">
+                                                        <div className="font-mono text-sm font-bold text-blue-600 dark:text-blue-400">
+                                                            {formatRupiah(v.selling_price)}
+                                                        </div>
+                                                        {canViewCostPrice && v.purchase_price !== null && (
+                                                            <div className="font-mono text-xs text-muted-foreground">
+                                                                Modal: {formatRupiah(v.purchase_price)}
+                                                            </div>
+                                                        )}
+                                                        <div className="flex items-center gap-1.5">
+                                                            {getStatusBadge(v.status, v.stock_qty)}
+                                                            {v.booked_qty > 0 && (
+                                                                <span className="text-xs text-amber-600">
+                                                                    {v.booked_qty} booking
+                                                                </span>
+                                                            )}
+                                                            {v.sold_qty > 0 && (
+                                                                <span className="text-xs text-muted-foreground">
+                                                                    {v.sold_qty} terjual
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        )}
+                                            ))}
+                                        </div>
                                     </div>
 
                                     {previewProduct.condition_notes && (
                                         <div className="rounded-lg border p-3 text-xs">
                                             <div className="mb-1 font-semibold text-foreground">
-                                                Catatan Kondisi / Kelengkapan
+                                                Catatan Umum &amp; Kelengkapan
                                             </div>
                                             <p className="leading-relaxed whitespace-pre-wrap text-muted-foreground">
                                                 {previewProduct.condition_notes}
@@ -460,18 +518,6 @@ export function ProductTable({ products }: { products: PaginatedData<Product> })
                             </>
                         );
                     })()}
-                </DialogContent>
-            </Dialog>
-
-            {/* Modal Edit */}
-            <Dialog open={Boolean(editProduct)} onOpenChange={(val) => !val && setEditProduct(null)}>
-                <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[780px]">
-                    <DialogHeader>
-                        <DialogTitle>Edit Data Laptop Bekas</DialogTitle>
-                    </DialogHeader>
-                    {editProduct && (
-                        <ProductForm product={editProduct} onSuccess={() => setEditProduct(null)} />
-                    )}
                 </DialogContent>
             </Dialog>
 

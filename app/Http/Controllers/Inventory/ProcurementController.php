@@ -10,6 +10,8 @@ use App\Models\Transaction;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -20,13 +22,13 @@ class ProcurementController extends Controller
      */
     public function index(Request $request): Response
     {
-        $query = Transaction::with('user:id,name')
+        $query = Transaction::with(['user' => fn ($q) => $q->withTrashed()->select('id', 'name')])
             ->where('category', TransactionCategory::BUY_SPAREPART->value);
 
         if ($search = trim((string) $request->input('search', ''))) {
             $query->where(function ($q) use ($search) {
                 $q->where('notes', 'like', "%{$search}%")
-                    ->orWhereHas('user', fn ($u) => $u->where('name', 'like', "%{$search}%"));
+                    ->orWhereHas('user', fn ($u) => $u->withTrashed()->where('name', 'like', "%{$search}%"));
             });
         }
 
@@ -56,7 +58,7 @@ class ProcurementController extends Controller
             ->paginate($this->resolvePerPage($request))
             ->withQueryString();
 
-        return Inertia::render('inventory/procurement/list', [
+        return Inertia::render('inventory/procurement/index', [
             'procurements' => $procurements,
             'summary' => [
                 'total_count' => $filteredCount,
@@ -78,12 +80,14 @@ class ProcurementController extends Controller
      */
     public function store(Request $request): RedirectResponse
     {
+        $canViewCostPrice = (bool) $request->user()?->can('inventory.view_cost_price');
+
         $validated = $request->validate([
-            'spare_part_id' => ['required', 'exists:spare_parts,id'],
+            'spare_part_id' => ['required', Rule::exists('spare_parts', 'id')->whereNull('deleted_at')],
             'quantity' => ['required', 'integer', 'min:1'],
-            'new_purchase_price' => ['required', 'numeric', 'min:0'],
+            'new_purchase_price' => [$canViewCostPrice ? 'required' : 'nullable', 'numeric', 'min:0'],
             'new_selling_price' => ['required', 'numeric', 'min:0'],
-            'total_expense' => ['required', 'numeric', 'min:0'],
+            'total_expense' => ['nullable', 'numeric', 'min:0'],
             'supplier_note' => ['nullable', 'string', 'max:255'],
             'payment_method' => ['nullable', 'in:cash,transfer,qris'],
         ], [
@@ -92,8 +96,14 @@ class ProcurementController extends Controller
         ]);
 
         try {
-            DB::transaction(function () use ($validated) {
+            DB::transaction(function () use ($validated, $canViewCostPrice) {
                 $sparepart = SparePart::lockForUpdate()->findOrFail($validated['spare_part_id']);
+
+                // Hitung total pengeluaran secara otoritatif di server agar tidak dapat dimanipulasi dari client
+                $unitPurchasePrice = $canViewCostPrice
+                    ? (float) $validated['new_purchase_price']
+                    : (float) $sparepart->purchase_price;
+                $computedExpense = round((int) $validated['quantity'] * $unitPurchasePrice, 2);
 
                 $catatanBelanja = "Belanja {$validated['quantity']} Pcs {$sparepart->name}";
                 if (! empty($validated['supplier_note'])) {
@@ -104,17 +114,21 @@ class ProcurementController extends Controller
                     'user_id' => auth()->id(),
                     'type' => TransactionType::EXPENSE,
                     'category' => TransactionCategory::BUY_SPAREPART,
-                    'amount' => $validated['total_expense'],
+                    'amount' => $computedExpense,
                     'notes' => $catatanBelanja,
                     'transaction_date' => now(),
                     'payment_method' => $validated['payment_method'] ?? 'cash',
                 ]);
 
-                $sparepart->update([
+                $updatePayload = [
                     'stock' => $sparepart->stock + $validated['quantity'],
-                    'purchase_price' => $validated['new_purchase_price'],
                     'selling_price' => $validated['new_selling_price'],
-                ]);
+                ];
+                if ($canViewCostPrice) {
+                    $updatePayload['purchase_price'] = $unitPurchasePrice;
+                }
+
+                $sparepart->update($updatePayload);
             });
 
             Inertia::flash('toast', [
@@ -123,10 +137,11 @@ class ProcurementController extends Controller
             ]);
 
             return back();
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            Log::error('Gagal memproses pengadaan sparepart: '.$e->getMessage());
             Inertia::flash('toast', [
                 'type' => 'error',
-                'message' => 'Terjadi kesalahan saat memproses pengadaan: '.$e->getMessage(),
+                'message' => 'Terjadi kesalahan saat memproses pengadaan. Silakan coba lagi.',
             ]);
 
             return back();

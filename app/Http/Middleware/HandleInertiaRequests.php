@@ -2,7 +2,11 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\StoreSetting;
+use App\Support\Permissions;
+use App\Support\SystemPreferences;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Inertia\Middleware;
 
 class HandleInertiaRequests extends Middleware
@@ -35,8 +39,8 @@ class HandleInertiaRequests extends Middleware
      */
     public function share(Request $request): array
     {
-        $storeBranding = \Illuminate\Support\Facades\Cache::remember('store_branding', 86400, function () {
-            $store = \App\Models\StoreSetting::first();
+        $storeBranding = Cache::remember('store_branding', 86400, function () {
+            $store = StoreSetting::first();
 
             return [
                 'name' => $store?->store_name ?: config('app.name', 'Anugerah Computer'),
@@ -47,15 +51,28 @@ class HandleInertiaRequests extends Middleware
             ];
         });
 
+        $user = $request->user();
+        $isSuperAdmin = (bool) $user?->hasRole('administrator');
+        $userPermissions = $user
+            ? ($isSuperAdmin
+                ? Permissions::allNames()
+                : $user->getAllPermissions()->pluck('name')->values()->all())
+            : [];
+
+        $appSettings = SystemPreferences::resolve($user);
+
         return [
             ...parent::share($request),
             'name' => $storeBranding['name'],
             'storeBranding' => $storeBranding,
+            'appSettings' => $appSettings,
             'auth' => [
-                'user' => $request->user() ? array_merge($request->user()->toArray(), [
-                    'roles' => $request->user()->getRoleNames(),
-                    'notifications' => $request->user()->notifications()->take(10)->get(),
-                    'unread_notifications_count' => $request->user()->unreadNotifications()->count(),
+                'user' => $user ? array_merge($user->toArray(), [
+                    'roles' => $user->getRoleNames()->values()->all(),
+                    'permissions' => $userPermissions,
+                    'is_super_admin' => $isSuperAdmin,
+                    'notifications' => $user->notifications()->take(10)->get(),
+                    'unread_notifications_count' => $user->unreadNotifications()->count(),
                 ]) : null,
 
             ],

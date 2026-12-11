@@ -6,6 +6,7 @@ use App\Enums\BookingStatus;
 use App\Enums\ProductStatus;
 use App\Models\OnlineBooking;
 use App\Models\Product;
+use App\Models\ProductVariant;
 use App\Models\SparePart;
 use Carbon\Carbon;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -19,7 +20,10 @@ use Stringable;
  */
 class GetInventoryAndBookingSummary implements Tool
 {
-    public function __construct(protected bool $isAdmin = false) {}
+    public function __construct(
+        protected bool $isAdmin = false,
+        protected bool $canViewBookings = true,
+    ) {}
 
     public function description(): Stringable|string
     {
@@ -51,6 +55,10 @@ class GetInventoryAndBookingSummary implements Tool
         }
 
         if ($focus === 'pending_bookings') {
+            if (! $this->canViewBookings) {
+                return 'AKSES DITOLAK: Data detail pelanggan booking online hanya dapat diakses oleh Administrator dan Pegawai (Kasir).';
+            }
+
             $bookings = OnlineBooking::with(['product' => fn ($q) => $q->withTrashed()])
                 ->whereIn('status', [BookingStatus::PENDING->value, BookingStatus::CONFIRMED->value])
                 ->latest()
@@ -71,16 +79,22 @@ class GetInventoryAndBookingSummary implements Tool
             return "DAFTAR BOOKING ONLINE AKTIF ({$bookings->count()} pesanan):\n{$lines}";
         }
 
-        $readyLaptops = Product::where('status', ProductStatus::READY)->count();
-        $bookedLaptops = Product::where('status', ProductStatus::BOOKED)->count();
-        $soldLaptops = Product::where('status', ProductStatus::SOLD)->count();
+        $readyLaptops = (int) ProductVariant::whereHas('product', fn ($q) => $q->whereNull('deleted_at'))->sum('stock_qty')
+            + Product::whereDoesntHave('variants')->where('status', ProductStatus::READY)->count();
+        $bookedLaptops = (int) ProductVariant::whereHas('product', fn ($q) => $q->whereNull('deleted_at'))->sum('booked_qty')
+            + Product::whereDoesntHave('variants')->where('status', ProductStatus::BOOKED)->count();
+        $soldLaptops = (int) ProductVariant::whereHas('product', fn ($q) => $q->whereNull('deleted_at'))->sum('sold_qty')
+            + Product::whereDoesntHave('variants')->where('status', ProductStatus::SOLD)->count();
         $pendingBookings = OnlineBooking::where('status', BookingStatus::PENDING->value)->count();
         $minusParts = SparePart::where('is_always_indent', false)->where('stock', '<', 0)->count();
         $lowParts = SparePart::where('is_always_indent', false)->whereBetween('stock', [0, 5])->count();
 
         $assetLine = '';
         if ($this->isAdmin) {
-            $readyAsset = (float) Product::where('status', ProductStatus::READY)->sum('purchase_price');
+            $readyAsset = (float) ProductVariant::whereHas('product', fn ($q) => $q->whereNull('deleted_at'))
+                ->selectRaw('COALESCE(SUM(purchase_price * stock_qty), 0) as total')
+                ->value('total')
+                + (float) Product::whereDoesntHave('variants')->where('status', ProductStatus::READY)->sum('purchase_price');
             $assetLine = "\n- Estimasi Nilai Aset Laptop Ready (HPP): Rp ".number_format($readyAsset, 0, ',', '.');
         }
 

@@ -51,7 +51,7 @@ class NotificationController extends Controller
      */
     public function markAllAsRead(Request $request): JsonResponse
     {
-        $request->user()->unreadNotifications->markAsRead();
+        $request->user()->unreadNotifications()->update(['read_at' => now()]);
 
         return $this->successResponse(null, 'Semua notifikasi telah ditandai terbaca.');
     }
@@ -66,4 +66,3 @@ class NotificationController extends Controller
         return $this->successResponse(null, 'Notifikasi berhasil dihapus.');
     }
 }
-

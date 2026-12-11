@@ -10,9 +10,15 @@ class ServiceOrderResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
-        $baseCost = (float) ($this->final_cost ?? $this->estimated_cost ?? 0);
+        $statusVal = $this->status->value;
+        $isCancelledOrReturned = in_array($statusVal, ['cancelled', 'returned'], true);
+        $baseCost = $isCancelledOrReturned
+            ? (float) ($this->final_cost ?? 0)
+            : (float) ($this->final_cost ?? $this->estimated_cost ?? 0);
         $downPayment = (float) ($this->down_payment ?? 0);
-        $remaining = max(0, $baseCost - $downPayment);
+        $remaining = in_array($statusVal, ['taken', 'returned'], true)
+            ? 0.0
+            : max(0.0, $baseCost - $downPayment);
 
         $refundAmount = 0.0;
         if ($this->relationLoaded('transactions')) {
@@ -58,14 +64,27 @@ class ServiceOrderResource extends JsonResource
                 'subtotal' => (float) ($sp->pivot->price * $sp->pivot->quantity),
                 'status' => $sp->pivot->status,
             ])->values()),
-            'warranty' => $this->whenLoaded('warranty', fn () => $this->warranty ? [
-                'id' => $this->warranty->id,
-                'warranty_code' => $this->warranty->warranty_code,
-                'start_date' => $this->warranty->start_date?->toDateString(),
-                'end_date' => $this->warranty->end_date?->toDateString(),
-                'status' => $this->warranty->status,
-                'claim_count' => (int) $this->warranty->claim_count,
-            ] : null),
+            'warranty' => $this->whenLoaded('warranty', function () {
+                if (! $this->warranty) {
+                    return null;
+                }
+
+                $rawStatus = $this->warranty->status instanceof \BackedEnum
+                    ? $this->warranty->status->value
+                    : (string) $this->warranty->status;
+                $isExpired = $rawStatus === 'active'
+                    && $this->warranty->end_date
+                    && $this->warranty->end_date->copy()->startOfDay()->lt(today());
+
+                return [
+                    'id' => $this->warranty->id,
+                    'warranty_code' => $this->warranty->warranty_code,
+                    'start_date' => $this->warranty->start_date?->toDateString(),
+                    'end_date' => $this->warranty->end_date?->toDateString(),
+                    'status' => $isExpired ? 'expired' : $rawStatus,
+                    'claim_count' => (int) $this->warranty->claim_count,
+                ];
+            }),
             'transactions' => $this->whenLoaded('transactions', fn () => TransactionResource::collection($this->transactions)),
             'created_by' => $this->whenLoaded('createdBy', fn () => $this->createdBy?->only(['id', 'name'])),
             'technician' => $this->whenLoaded('technician', fn () => $this->technician?->only(['id', 'name'])),
@@ -76,4 +95,3 @@ class ServiceOrderResource extends JsonResource
         ];
     }
 }
-

@@ -27,6 +27,8 @@ import { QuickActions } from '@/components/dashboard/quick-actions';
 import { ServiceStatusChart } from '@/components/dashboard/service-status-chart';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { useAppSettings } from '@/hooks/use-app-settings';
+import { usePermission } from '@/hooks/use-permission';
 import AppLayout from '@/layouts/app-layout';
 import { cn } from '@/lib/utils';
 
@@ -71,18 +73,21 @@ export default function Dashboard({
     chart_data,
     alerts,
 }: DashboardProps) {
-    const { auth } = usePage<any>().props;
-    const user = auth?.user;
-    const roles: string[] = user?.roles ?? [];
-    const isAdmin = roles.includes('administrator');
-    const canTransact = isAdmin || roles.includes('pegawai');
+    const { user, can } = usePermission();
+    const { formatCurrency } = useAppSettings();
+    const canViewFinance = can('dashboard.view_finance');
+    const canViewProfitLoss = can('finance.profit_loss');
+    const canViewCashflow = can('finance.cashflow.view');
+    const canViewAiInsight = can('ai.business_insight');
+    const canManageBookings = can('sales.online_booking');
+    const canManageTestimonials = can('testimonials.manage');
+    const canViewServices = can('services.view');
+    const canViewSpareparts = can('inventory.spareparts.view');
+    const canUsePos = can('sales.pos');
 
     // Auto-refresh ringan (debounce 2 detik) saat ada update servis atau booking online
     const refreshDashboard = useDebouncedCallback(() => {
-        router.reload({
-            preserveScroll: true,
-            preserveState: true,
-        });
+        router.reload();
     }, 2000);
 
     useEcho('admin.notifications', '.service.crud', () => {
@@ -92,13 +97,6 @@ export default function Dashboard({
     useEcho('admin.notifications', '.booking.crud', () => {
         refreshDashboard();
     });
-
-    const formatCurrency = (amount: number) =>
-        new Intl.NumberFormat('id-ID', {
-            style: 'currency',
-            currency: 'IDR',
-            maximumFractionDigits: 0,
-        }).format(amount);
 
     const handlePeriodChange = (newPeriod: FinancePeriod) => {
         if (newPeriod === period) return;
@@ -137,7 +135,7 @@ export default function Dashboard({
             href: '/sales/online?status=pending',
             icon: Bookmark,
             tone: 'amber' as const,
-            show: canTransact,
+            show: canManageBookings,
         },
         {
             label: 'Servis Siap Diambil',
@@ -146,25 +144,25 @@ export default function Dashboard({
             href: '/services?status=completed',
             icon: CheckCircle2,
             tone: 'emerald' as const,
-            show: true,
+            show: canViewServices,
         },
         {
             label: 'Servis Menginap > 3 Hari',
             desc: 'Perlu diprioritaskan teknisi',
             count: alerts?.overdue_services ?? 0,
-            href: '/services?period=overdue',
+            href: '/services?date=overdue',
             icon: Clock,
             tone: 'rose' as const,
-            show: true,
+            show: canViewServices,
         },
         {
             label: 'Sparepart Menipis / Habis',
             desc: 'Stok non-inden ≤ 5 pcs',
             count: alerts?.low_stock_spareparts ?? 0,
-            href: '/inventory/spareparts?filter_stock=low',
+            href: '/inventory/spareparts?filter_stock=critical',
             icon: Package,
             tone: 'amber' as const,
-            show: true,
+            show: canViewSpareparts,
         },
     ].filter((item) => item.show);
 
@@ -213,151 +211,257 @@ export default function Dashboard({
                 {/* BARIS 2: Pintasan Aksi Cepat 1 Baris (Sadar RBAC) */}
                 <QuickActions />
 
-                {/* BARIS 3: 4 Kartu KPI Standar Seragam */}
-                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                    <Link href={canTransact ? '/finance/cashflow?type=income' : '#'} className="block">
-                        <Card className="h-full transition-colors hover:border-emerald-400/60">
-                            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                                <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-                                    Total Pemasukan
-                                </CardTitle>
-                                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
-                                    <ArrowUpRight className="h-4 w-4" />
-                                </div>
-                            </CardHeader>
-                            <CardContent>
-                                <div className="font-mono text-2xl font-bold tracking-tight text-foreground">
-                                    {formatCurrency(stats?.income || 0)}
-                                </div>
-                                <p className="mt-1.5 truncate text-xs text-muted-foreground">
-                                    Servis{' '}
-                                    <span className="font-semibold text-foreground">
-                                        {formatCurrency(stats?.service_revenue || 0)}
-                                    </span>{' '}
-                                    &bull; POS{' '}
-                                    <span className="font-semibold text-foreground">
-                                        {formatCurrency(stats?.pos_sales || 0)}
-                                    </span>
-                                </p>
-                            </CardContent>
-                        </Card>
-                    </Link>
+                {/* BARIS 3: Kartu KPI Standar Seragam (Sadar Hak Akses) */}
+                {(canViewFinance || canViewServices) && (
+                <div
+                    className={cn(
+                        'grid gap-4',
+                        canViewFinance && canViewServices
+                            ? 'sm:grid-cols-2 xl:grid-cols-4'
+                            : canViewFinance
+                              ? 'sm:grid-cols-3'
+                              : 'sm:grid-cols-1',
+                    )}
+                >
+                    {canViewFinance && (
+                        <>
+                            {canViewCashflow ? (
+                                <Link href="/finance/cashflow?type=income" className="block">
+                                    <Card className="h-full transition-colors hover:border-emerald-400/60">
+                                        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                                            <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+                                                Total Pemasukan
+                                            </CardTitle>
+                                            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                                <ArrowUpRight className="h-4 w-4" />
+                                            </div>
+                                        </CardHeader>
+                                        <CardContent>
+                                            <div className="font-mono text-2xl font-bold tracking-tight text-foreground">
+                                                {formatCurrency(stats?.income || 0)}
+                                            </div>
+                                            <p className="mt-1.5 truncate text-xs text-muted-foreground">
+                                                Servis{' '}
+                                                <span className="font-semibold text-foreground">
+                                                    {formatCurrency(stats?.service_revenue || 0)}
+                                                </span>{' '}
+                                                &bull; POS{' '}
+                                                <span className="font-semibold text-foreground">
+                                                    {formatCurrency(stats?.pos_sales || 0)}
+                                                </span>
+                                            </p>
+                                        </CardContent>
+                                    </Card>
+                                </Link>
+                            ) : (
+                                <Card className="h-full">
+                                    <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                                        <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+                                            Total Pemasukan
+                                        </CardTitle>
+                                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                            <ArrowUpRight className="h-4 w-4" />
+                                        </div>
+                                    </CardHeader>
+                                    <CardContent>
+                                        <div className="font-mono text-2xl font-bold tracking-tight text-foreground">
+                                            {formatCurrency(stats?.income || 0)}
+                                        </div>
+                                        <p className="mt-1.5 truncate text-xs text-muted-foreground">
+                                            Servis{' '}
+                                            <span className="font-semibold text-foreground">
+                                                {formatCurrency(stats?.service_revenue || 0)}
+                                            </span>{' '}
+                                            &bull; POS{' '}
+                                            <span className="font-semibold text-foreground">
+                                                {formatCurrency(stats?.pos_sales || 0)}
+                                            </span>
+                                        </p>
+                                    </CardContent>
+                                </Card>
+                            )}
 
-                    <Link href={canTransact ? '/finance/cashflow?type=expense' : '#'} className="block">
-                        <Card className="h-full transition-colors hover:border-rose-400/60">
-                            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                                <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-                                    Total Pengeluaran
-                                </CardTitle>
-                                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400">
-                                    <ArrowDownRight className="h-4 w-4" />
-                                </div>
-                            </CardHeader>
-                            <CardContent>
-                                <div className="font-mono text-2xl font-bold tracking-tight text-foreground">
-                                    {formatCurrency(stats?.expense || 0)}
-                                </div>
-                                <p className="mt-1.5 text-xs text-muted-foreground">
-                                    Belanja stok, trade-in &amp; refund
-                                </p>
-                            </CardContent>
-                        </Card>
-                    </Link>
+                            {canViewCashflow ? (
+                                <Link href="/finance/cashflow?type=expense" className="block">
+                                    <Card className="h-full transition-colors hover:border-rose-400/60">
+                                        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                                            <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+                                                Total Pengeluaran
+                                            </CardTitle>
+                                            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400">
+                                                <ArrowDownRight className="h-4 w-4" />
+                                            </div>
+                                        </CardHeader>
+                                        <CardContent>
+                                            <div className="font-mono text-2xl font-bold tracking-tight text-foreground">
+                                                {formatCurrency(stats?.expense || 0)}
+                                            </div>
+                                            <p className="mt-1.5 text-xs text-muted-foreground">
+                                                Belanja stok, trade-in &amp; refund
+                                            </p>
+                                        </CardContent>
+                                    </Card>
+                                </Link>
+                            ) : (
+                                <Card className="h-full">
+                                    <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                                        <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+                                            Total Pengeluaran
+                                        </CardTitle>
+                                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400">
+                                            <ArrowDownRight className="h-4 w-4" />
+                                        </div>
+                                    </CardHeader>
+                                    <CardContent>
+                                        <div className="font-mono text-2xl font-bold tracking-tight text-foreground">
+                                            {formatCurrency(stats?.expense || 0)}
+                                        </div>
+                                        <p className="mt-1.5 text-xs text-muted-foreground">
+                                            Belanja stok, trade-in &amp; refund
+                                        </p>
+                                    </CardContent>
+                                </Card>
+                            )}
 
-                    <Link
-                        href={
-                            isAdmin
-                                ? '/finance/profit-loss'
-                                : canTransact
-                                  ? '/finance/cashflow'
-                                  : '#'
-                        }
-                        className="block"
-                    >
-                        <Card className="h-full transition-colors hover:border-primary/50">
-                            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                                <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-                                    Arus Kas Bersih
-                                </CardTitle>
-                                <div
-                                    className={cn(
-                                        'flex h-8 w-8 items-center justify-center rounded-lg',
-                                        isProfitPositive
-                                            ? 'bg-indigo-100 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400'
-                                            : 'bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400',
-                                    )}
+                            {canViewProfitLoss || canViewCashflow ? (
+                                <Link
+                                    href={canViewProfitLoss ? '/finance/profit-loss' : '/finance/cashflow'}
+                                    className="block"
                                 >
-                                    <Wallet className="h-4 w-4" />
-                                </div>
-                            </CardHeader>
-                            <CardContent>
-                                <div
-                                    className={cn(
-                                        'font-mono text-2xl font-bold tracking-tight',
-                                        isProfitPositive
-                                            ? 'text-emerald-600 dark:text-emerald-400'
-                                            : 'text-rose-600 dark:text-rose-400',
-                                    )}
-                                >
-                                    {(stats?.profit ?? 0) > 0 ? '+' : ''}
-                                    {formatCurrency(stats?.profit || 0)}
-                                </div>
-                                <p className="mt-1.5 text-xs text-muted-foreground">
-                                    {isProfitPositive
-                                        ? 'Surplus operasional positif'
-                                        : 'Pengeluaran melebihi pemasukan'}
-                                </p>
-                            </CardContent>
-                        </Card>
-                    </Link>
+                                    <Card className="h-full transition-colors hover:border-primary/50">
+                                        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                                            <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+                                                Arus Kas Bersih
+                                            </CardTitle>
+                                            <div
+                                                className={cn(
+                                                    'flex h-8 w-8 items-center justify-center rounded-lg',
+                                                    isProfitPositive
+                                                        ? 'bg-indigo-100 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400'
+                                                        : 'bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400',
+                                                )}
+                                            >
+                                                <Wallet className="h-4 w-4" />
+                                            </div>
+                                        </CardHeader>
+                                        <CardContent>
+                                            <div
+                                                className={cn(
+                                                    'font-mono text-2xl font-bold tracking-tight',
+                                                    isProfitPositive
+                                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                                        : 'text-rose-600 dark:text-rose-400',
+                                                )}
+                                            >
+                                                {(stats?.profit ?? 0) > 0 ? '+' : ''}
+                                                {formatCurrency(stats?.profit || 0)}
+                                            </div>
+                                            <p className="mt-1.5 text-xs text-muted-foreground">
+                                                {isProfitPositive
+                                                    ? 'Surplus operasional positif'
+                                                    : 'Pengeluaran melebihi pemasukan'}
+                                            </p>
+                                        </CardContent>
+                                    </Card>
+                                </Link>
+                            ) : (
+                                <Card className="h-full">
+                                    <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                                        <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+                                            Arus Kas Bersih
+                                        </CardTitle>
+                                        <div
+                                            className={cn(
+                                                'flex h-8 w-8 items-center justify-center rounded-lg',
+                                                isProfitPositive
+                                                    ? 'bg-indigo-100 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400'
+                                                    : 'bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400',
+                                            )}
+                                        >
+                                            <Wallet className="h-4 w-4" />
+                                        </div>
+                                    </CardHeader>
+                                    <CardContent>
+                                        <div
+                                            className={cn(
+                                                'font-mono text-2xl font-bold tracking-tight',
+                                                isProfitPositive
+                                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                                    : 'text-rose-600 dark:text-rose-400',
+                                            )}
+                                        >
+                                            {(stats?.profit ?? 0) > 0 ? '+' : ''}
+                                            {formatCurrency(stats?.profit || 0)}
+                                        </div>
+                                        <p className="mt-1.5 text-xs text-muted-foreground">
+                                            {isProfitPositive
+                                                ? 'Surplus operasional positif'
+                                                : 'Pengeluaran melebihi pemasukan'}
+                                        </p>
+                                    </CardContent>
+                                </Card>
+                            )}
+                        </>
+                    )}
 
-                    <Link href="/services" className="block">
-                        <Card className="h-full transition-colors hover:border-blue-400/60">
-                            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                                <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-                                    Antrean Servis Aktif
-                                </CardTitle>
-                                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-100 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-                                    <Wrench className="h-4 w-4" />
-                                </div>
-                            </CardHeader>
-                            <CardContent>
-                                <div className="font-mono text-2xl font-bold tracking-tight text-foreground">
-                                    {stats?.active_services || 0}{' '}
-                                    <span className="font-sans text-sm font-normal text-muted-foreground">
-                                        Unit
-                                    </span>
-                                </div>
-                                <p className="mt-1.5 text-xs text-muted-foreground">
-                                    <span className="font-semibold text-blue-600 dark:text-blue-400">
-                                        +{stats?.service_in || 0} Masuk
-                                    </span>{' '}
-                                    &bull;{' '}
-                                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                                        {stats?.service_done || 0} Selesai
-                                    </span>{' '}
-                                    &bull;{' '}
-                                    <span className="font-semibold text-purple-600 dark:text-purple-400">
-                                        {stats?.pos_count || 0} POS
-                                    </span>
-                                </p>
-                            </CardContent>
-                        </Card>
-                    </Link>
+                    {canViewServices && (
+                        <Link href="/services" className="block">
+                            <Card className="h-full transition-colors hover:border-blue-400/60">
+                                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                                    <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+                                        Antrean Servis Aktif
+                                    </CardTitle>
+                                    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-100 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                                        <Wrench className="h-4 w-4" />
+                                    </div>
+                                </CardHeader>
+                                <CardContent>
+                                    <div className="font-mono text-2xl font-bold tracking-tight text-foreground">
+                                        {stats?.active_services || 0}{' '}
+                                        <span className="font-sans text-sm font-normal text-muted-foreground">
+                                            Unit
+                                        </span>
+                                    </div>
+                                    <p className="mt-1.5 text-xs text-muted-foreground">
+                                        <span className="font-semibold text-blue-600 dark:text-blue-400">
+                                            +{stats?.service_in || 0} Masuk
+                                        </span>{' '}
+                                        &bull;{' '}
+                                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                            {stats?.service_done || 0} Selesai
+                                        </span>
+                                        {canUsePos && (
+                                            <>
+                                                {' '}&bull;{' '}
+                                                <span className="font-semibold text-purple-600 dark:text-purple-400">
+                                                    {stats?.pos_count || 0} POS
+                                                </span>
+                                            </>
+                                        )}
+                                    </p>
+                                </CardContent>
+                            </Card>
+                        </Link>
+                    )}
                 </div>
+                )}
 
-                {/* BARIS 4: Grafik Terpadu Full-Width (Tetap Utuh) */}
-                <FinanceTrendChart
-                    data={chart_data?.finance || []}
-                    period={period}
-                    periodLabel={period_label}
-                    onPeriodChange={handlePeriodChange}
-                />
+                {/* BARIS 4: Grafik Terpadu Full-Width (Khusus yang memiliki izin dashboard.view_finance) */}
+                {canViewFinance && (
+                    <FinanceTrendChart
+                        data={chart_data?.finance || []}
+                        period={period}
+                        periodLabel={period_label}
+                        onPeriodChange={handlePeriodChange}
+                    />
+                )}
 
                 {/* BARIS 5: Panel Bawah 2 Kolom Seimbang (Radar Operasional + AI Insight | Distribusi Servis) */}
+                {(attentionItems.length > 0 || canViewAiInsight || canViewServices) && (
                 <div className="grid items-stretch gap-5 lg:grid-cols-12">
-                    <div className="flex flex-col gap-5 lg:col-span-7">
+                    <div className={cn('flex flex-col gap-5', canViewServices ? 'lg:col-span-7' : 'lg:col-span-12')}>
                         {/* Radar Operasional: Perlu Perhatian */}
+                        {attentionItems.length > 0 && (
                         <Card className="shadow-sm">
                             <CardHeader className="pb-3">
                                 <div className="flex items-center justify-between gap-2">
@@ -370,7 +474,7 @@ export default function Dashboard({
                                             Klik salah satu item untuk langsung menindaklanjuti antrean.
                                         </CardDescription>
                                     </div>
-                                    {isAdmin && (alerts?.pending_testimonials ?? 0) > 0 && (
+                                    {canManageTestimonials && (alerts?.pending_testimonials ?? 0) > 0 && (
                                         <Link href="/testimonials?status=pending">
                                             <Badge
                                                 variant="outline"
@@ -428,16 +532,20 @@ export default function Dashboard({
                                 </div>
                             </CardContent>
                         </Card>
+                        )}
 
-                        {/* AI Business Insight (Semantik Light/Dark + tombol Refresh) */}
-                        <AiBusinessInsightWidget />
+                        {/* AI Business Insight (Sadar Hak Akses) */}
+                        {canViewAiInsight && <AiBusinessInsightWidget />}
                     </div>
 
                     {/* Distribusi Status Servis */}
-                    <div className="lg:col-span-5">
-                        <ServiceStatusChart data={chart_data?.services || []} />
-                    </div>
+                    {canViewServices && (
+                        <div className="lg:col-span-5">
+                            <ServiceStatusChart data={chart_data?.services || []} />
+                        </div>
+                    )}
                 </div>
+                )}
             </div>
         </>
     );

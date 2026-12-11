@@ -19,46 +19,83 @@ class ChatController extends Controller
      */
     public function contacts(): JsonResponse
     {
-        $recentPhones = ChatLog::select('phone')
+        $rawGroups = ChatLog::select('phone')
+            ->selectRaw('MAX(id) as latest_id')
             ->selectRaw('MAX(created_at) as last_activity')
-            ->selectRaw('SUM(CASE WHEN direction = "inbound" AND resolved_by IN ("pending", "human") THEN 1 ELSE 0 END) as unread_count')
+            ->selectRaw("MAX(CASE WHEN direction = 'outbound' THEN id ELSE 0 END) as last_outbound_id")
             ->groupBy('phone')
             ->orderByDesc('last_activity')
-            ->take(30)
+            ->take(100)
             ->get();
 
-        $phones = $recentPhones->pluck('phone');
-
-        if ($phones->isEmpty()) {
+        if ($rawGroups->isEmpty()) {
             return $this->successResponse([], 'Belum ada riwayat chat.');
         }
 
-        $latestMessages = ChatLog::whereIn('phone', $phones)
-            ->whereIn('id', function ($query) {
-                $query->selectRaw('MAX(id)')->from('chat_logs')->groupBy('phone');
-            })
-            ->get()
-            ->keyBy('phone');
+        $normalize = static function (string $phone): string {
+            $digits = preg_replace('/\D+/', '', $phone) ?? '';
+            if (str_starts_with($digits, '0')) {
+                return '62'.substr($digits, 1);
+            }
+            if (str_starts_with($digits, '8')) {
+                return '62'.$digits;
+            }
 
-        $customerNames = ChatLog::whereIn('phone', $phones)
+            return $digits !== '' ? $digits : $phone;
+        };
+
+        $canonicalGroups = [];
+        foreach ($rawGroups as $row) {
+            $c62 = $normalize((string) $row->phone);
+            if (! isset($canonicalGroups[$c62])) {
+                $canonicalGroups[$c62] = [
+                    'phone' => $c62,
+                    'raw_phones' => [$row->phone],
+                    'latest_id' => (int) $row->latest_id,
+                    'last_activity' => $row->last_activity,
+                    'last_outbound_id' => (int) $row->last_outbound_id,
+                ];
+            } else {
+                $canonicalGroups[$c62]['raw_phones'][] = $row->phone;
+                if ((int) $row->latest_id > $canonicalGroups[$c62]['latest_id']) {
+                    $canonicalGroups[$c62]['latest_id'] = (int) $row->latest_id;
+                    $canonicalGroups[$c62]['last_activity'] = $row->last_activity;
+                }
+                $canonicalGroups[$c62]['last_outbound_id'] = max(
+                    $canonicalGroups[$c62]['last_outbound_id'],
+                    (int) $row->last_outbound_id
+                );
+            }
+        }
+
+        $merged = collect($canonicalGroups)->sortByDesc('last_activity')->take(30)->values();
+        $allRawPhones = $merged->flatMap(fn ($c) => $c['raw_phones'])->unique()->values();
+        $latestMessages = ChatLog::whereIn('id', $merged->pluck('latest_id'))->get()->keyBy('id');
+
+        $inboundByCanonical = ChatLog::whereIn('phone', $allRawPhones)
             ->where('direction', 'inbound')
-            ->whereIn('id', function ($query) {
-                $query->selectRaw('MAX(id)')->from('chat_logs')->where('direction', 'inbound')->groupBy('phone');
-            })
-            ->get()
-            ->keyBy('phone');
+            ->orderByDesc('id')
+            ->get(['id', 'phone', 'sender_name', 'resolved_by'])
+            ->groupBy(fn (ChatLog $log) => $normalize((string) $log->phone));
 
-        $contacts = $recentPhones->map(function ($contact) use ($latestMessages, $customerNames) {
-            $latest = $latestMessages->get($contact->phone);
-            $inbound = $customerNames->get($contact->phone);
+        $contacts = $merged->map(function (array $contact) use ($latestMessages, $inboundByCanonical) {
+            $c62 = $contact['phone'];
+            $latest = $latestMessages->get($contact['latest_id']);
+            $inboundList = $inboundByCanonical->get($c62, collect());
+            $lastOutId = (int) $contact['last_outbound_id'];
+            $unreadCount = $inboundList
+                ->where('resolved_by', 'pending')
+                ->where('id', '>', $lastOutId)
+                ->count();
+            $senderName = $inboundList->first(fn ($row) => ! empty($row->sender_name))?->sender_name;
 
             return [
-                'phone' => $contact->phone,
-                'name' => $inbound?->sender_name ?? $contact->phone,
+                'phone' => $c62,
+                'name' => $senderName ?? $c62,
                 'last_message' => $latest?->message ?? '',
                 'last_direction' => $latest?->direction ?? 'inbound',
-                'last_activity' => $contact->last_activity,
-                'unread_count' => (int) $contact->unread_count,
+                'last_activity' => $contact['last_activity'],
+                'unread_count' => $unreadCount,
             ];
         })->values();
 
@@ -70,14 +107,11 @@ class ChatController extends Controller
      */
     public function history(string $phone): JsonResponse
     {
-        $searchPhone = str_starts_with($phone, '62') ? '0'.substr($phone, 2) : $phone;
-        $searchPhone62 = str_starts_with($phone, '0') ? '62'.substr($phone, 1) : $phone;
+        $variants = $this->phoneVariants($phone);
 
-        $chats = ChatLog::where(function ($q) use ($searchPhone, $searchPhone62) {
-            $q->where('phone', $searchPhone)->orWhere('phone', $searchPhone62);
-        })
+        $chats = ChatLog::whereIn('phone', $variants)
             ->select('id', 'direction', 'message', 'resolved_by', 'created_at')
-            ->latest()
+            ->latest('id')
             ->take(50)
             ->get()
             ->reverse()
@@ -95,25 +129,54 @@ class ChatController extends Controller
             'message' => ['required', 'string', 'max:2000'],
         ]);
 
-        $searchPhone = str_starts_with($phone, '62') ? '0'.substr($phone, 2) : $phone;
-        $searchPhone62 = str_starts_with($phone, '0') ? '62'.substr($phone, 1) : $phone;
+        $message = trim($validated['message']);
+        $variants = $this->phoneVariants($phone);
+        $canonicalPhone = $this->normalizePhone62($phone);
 
-        $latestService = ServiceOrder::whereHas('customer', function ($q) use ($searchPhone, $searchPhone62) {
-            $q->where('phone', $searchPhone)->orWhere('phone', $searchPhone62);
-        })->latest()->first();
+        $latestService = ServiceOrder::whereHas('customer', function ($q) use ($variants) {
+            $q->whereIn('phone', $variants);
+        })->latest('id')->first();
 
         $isSent = WaGateway::sendManualMessage(
-            $phone,
-            $validated['message'],
+            $canonicalPhone,
+            $message,
             $request->user(),
             $latestService?->id
         );
 
         if ($isSent) {
-            return $this->successResponse(['phone' => $phone], 'Pesan berhasil dikirim ke WhatsApp pelanggan.');
+            ChatLog::whereIn('phone', $variants)
+                ->where('direction', 'inbound')
+                ->where('resolved_by', 'pending')
+                ->update(['resolved_by' => 'human']);
+
+            return $this->successResponse(['phone' => $canonicalPhone], 'Pesan berhasil dikirim ke WhatsApp pelanggan.');
         }
 
         return $this->errorResponse('Gagal mengirim pesan. Pastikan WhatsApp Gateway terhubung.', 502, null, 'WA_GATEWAY_ERROR');
     }
-}
 
+    protected function normalizePhone62(string $phone): string
+    {
+        $digits = preg_replace('/\D+/', '', $phone) ?? '';
+        if (str_starts_with($digits, '0')) {
+            return '62'.substr($digits, 1);
+        }
+        if (str_starts_with($digits, '8')) {
+            return '62'.$digits;
+        }
+
+        return $digits ?: $phone;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function phoneVariants(string $phone): array
+    {
+        $canonical = $this->normalizePhone62($phone);
+        $local = str_starts_with($canonical, '62') ? '0'.substr($canonical, 2) : $canonical;
+
+        return array_values(array_unique(array_filter([$phone, $canonical, $local])));
+    }
+}

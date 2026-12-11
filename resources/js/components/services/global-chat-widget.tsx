@@ -299,16 +299,26 @@ export function GlobalChatWidget() {
         setIsSending(true);
 
         try {
+            const xsrfCookie = document.cookie
+                .split('; ')
+                .find((row) => row.startsWith('XSRF-TOKEN='))
+                ?.split('=')[1];
+            const csrfHeaders: Record<string, string> = {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            };
+            if (xsrfCookie) {
+                csrfHeaders['X-XSRF-TOKEN'] = decodeURIComponent(xsrfCookie);
+            } else {
+                csrfHeaders['X-CSRF-TOKEN'] =
+                    document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+            }
+
             const sendRes = await fetch(`/api/chats/${encodeURIComponent(phone)}`, {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/json',
-                    'X-CSRF-TOKEN':
-                        document
-                            .querySelector('meta[name="csrf-token"]')
-                            ?.getAttribute('content') || '',
-                },
+                credentials: 'same-origin',
+                headers: csrfHeaders,
                 body: JSON.stringify({ message: textToSend }),
             });
 
@@ -344,16 +354,26 @@ export function GlobalChatWidget() {
         setIsDraftingAi(true);
 
         try {
+            const xsrfCookie = document.cookie
+                .split('; ')
+                .find((row) => row.startsWith('XSRF-TOKEN='))
+                ?.split('=')[1];
+            const csrfHeaders: Record<string, string> = {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            };
+            if (xsrfCookie) {
+                csrfHeaders['X-XSRF-TOKEN'] = decodeURIComponent(xsrfCookie);
+            } else {
+                csrfHeaders['X-CSRF-TOKEN'] =
+                    document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+            }
+
             const res = await fetch('/api/ai/draft-wa-reply', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/json',
-                    'X-CSRF-TOKEN':
-                        document
-                            .querySelector('meta[name="csrf-token"]')
-                            ?.getAttribute('content') || '',
-                },
+                credentials: 'same-origin',
+                headers: csrfHeaders,
                 body: JSON.stringify({
                     phone,
                     hint: newMessage.trim() || undefined,

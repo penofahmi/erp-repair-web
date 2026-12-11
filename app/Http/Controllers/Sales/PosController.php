@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\Sales;
 
-use App\Enums\ProductStatus;
 use App\Enums\TransactionCategory;
 use App\Enums\TransactionType;
 use App\Enums\WarrantyStatus;
@@ -10,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\PosTransaction;
 use App\Models\PosTransactionItem;
 use App\Models\Product;
+use App\Models\ProductVariant;
 use App\Models\SparePart;
 use App\Models\StoreSetting;
 use App\Models\Transaction;
@@ -18,7 +18,9 @@ use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -40,6 +42,7 @@ class PosController extends Controller
             'user:id,name',
             'customer' => fn ($q) => $q->withTrashed()->select('id', 'name', 'phone'),
             'items.product' => fn ($q) => $q->withTrashed()->select('id', 'name'),
+            'items.productVariant:id,product_id,label,processor,ram,storage,vga',
             'items.sparePart' => fn ($q) => $q->withTrashed()->select('id', 'name'),
             'warranties',
         ])
@@ -59,19 +62,24 @@ class PosController extends Controller
                 'final_amount' => (float) $tx->final_amount,
                 'paid_amount' => (float) $tx->paid_amount,
                 'change' => max(0, (float) $tx->paid_amount - (float) $tx->final_amount),
-                'items' => $tx->items->map(fn (PosTransactionItem $it) => [
-                    'name' => $it->product?->name ?? $it->sparePart?->name ?? 'Item',
-                    'quantity' => (int) $it->quantity,
-                    'price' => (float) $it->price,
-                    'subtotal' => (float) $it->subtotal,
-                ])->values(),
+                'items' => $tx->items->map(function (PosTransactionItem $it) {
+                    $baseName = $it->product?->name ?? $it->sparePart?->name ?? 'Item';
+                    $variantLabel = $it->productVariant ? $it->productVariant->displayLabel() : null;
+
+                    return [
+                        'name' => $variantLabel && $it->product ? "{$baseName} ({$variantLabel})" : $baseName,
+                        'quantity' => (int) $it->quantity,
+                        'price' => (float) $it->price,
+                        'subtotal' => (float) $it->subtotal,
+                    ];
+                })->values(),
                 'warranties' => $tx->warranties->map(fn (Warranty $w) => [
                     'warranty_code' => $w->warranty_code,
                     'end_date' => $w->end_date ? Carbon::parse($w->end_date)->locale('id')->translatedFormat('d M Y') : '-',
                 ])->values(),
             ]);
 
-        return Inertia::render('sales/pos/list', [
+        return Inertia::render('sales/pos/index', [
             'todayTransactions' => $todayTransactions,
             'storeInfo' => [
                 'name' => $store?->store_name ?: 'Anugerah Computer',
@@ -92,10 +100,11 @@ class PosController extends Controller
     public function store(Request $request): RedirectResponse
     {
         $validated = $request->validate([
-            'customer_id' => ['nullable', 'exists:customers,id'],
+            'customer_id' => ['nullable', Rule::exists('customers', 'id')->whereNull('deleted_at')],
             'cart_items' => ['required', 'array', 'min:1'],
             'cart_items.*.type' => ['required', 'in:sparepart,product'],
             'cart_items.*.id' => ['required', 'integer'],
+            'cart_items.*.variant_id' => ['nullable', 'integer'],
             'cart_items.*.quantity' => ['required', 'integer', 'min:1'],
             'discount' => ['required', 'numeric', 'min:0'],
             'paid_amount' => ['required', 'numeric', 'min:0'],
@@ -109,58 +118,106 @@ class PosController extends Controller
 
             $pos = DB::transaction(function () use ($validated, $invoiceNumber, &$receiptItems, &$issuedWarranties) {
                 $preparedItems = [];
-                $seenProductIds = [];
                 $computedTotal = 0.0;
 
-                // Fase 1: Kunci semua item & hitung total resmi dari database
+                // Agregasi sparepart & produk/varian lalu urutkan ID untuk mencegah deadlock
+                $sparepartQuantities = [];
+                $productEntries = [];
+
                 foreach ($validated['cart_items'] as $item) {
+                    $id = (int) $item['id'];
+                    $qty = (int) $item['quantity'];
+
                     if ($item['type'] === 'sparepart') {
-                        $sparepart = SparePart::lockForUpdate()->findOrFail($item['id']);
-                        $qty = (int) $item['quantity'];
-
-                        if (! $sparepart->is_always_indent && $sparepart->stock < $qty) {
-                            throw new \RuntimeException(
-                                "Stok {$sparepart->name} tidak mencukupi (tersedia: {$sparepart->stock}, diminta: {$qty})."
-                            );
-                        }
-
-                        $unitPrice = (float) $sparepart->selling_price;
-                        $subtotal = $unitPrice * $qty;
-                        $computedTotal += $subtotal;
-
-                        $preparedItems[] = [
-                            'type' => 'sparepart',
-                            'model' => $sparepart,
-                            'quantity' => $qty,
-                            'price' => $unitPrice,
-                            'subtotal' => $subtotal,
-                        ];
+                        $sparepartQuantities[$id] = ($sparepartQuantities[$id] ?? 0) + $qty;
                     } elseif ($item['type'] === 'product') {
-                        if (in_array((int) $item['id'], $seenProductIds, true)) {
-                            throw new \RuntimeException('Unit laptop yang sama tidak dapat dimasukkan lebih dari satu kali.');
+                        $variantId = isset($item['variant_id']) && $item['variant_id'] ? (int) $item['variant_id'] : 0;
+                        $key = "{$id}:{$variantId}";
+                        if (! isset($productEntries[$key])) {
+                            $productEntries[$key] = [
+                                'product_id' => $id,
+                                'variant_id' => $variantId > 0 ? $variantId : null,
+                                'quantity' => 0,
+                            ];
                         }
-                        $seenProductIds[] = (int) $item['id'];
-
-                        $product = Product::lockForUpdate()->findOrFail($item['id']);
-                        $statusVal = $product->status instanceof ProductStatus ? $product->status->value : (string) $product->status;
-
-                        if ($statusVal !== ProductStatus::READY->value) {
-                            throw new \RuntimeException(
-                                "Unit {$product->name} sudah tidak tersedia (status: {$statusVal})."
-                            );
-                        }
-
-                        $unitPrice = (float) $product->selling_price;
-                        $computedTotal += $unitPrice;
-
-                        $preparedItems[] = [
-                            'type' => 'product',
-                            'model' => $product,
-                            'quantity' => 1,
-                            'price' => $unitPrice,
-                            'subtotal' => $unitPrice,
-                        ];
+                        $productEntries[$key]['quantity'] += $qty;
                     }
+                }
+
+                ksort($sparepartQuantities);
+                ksort($productEntries);
+
+                // Fase 1: Kunci semua item secara terurut & hitung total resmi dari database
+                foreach ($sparepartQuantities as $sparepartId => $qty) {
+                    $sparepart = SparePart::lockForUpdate()->findOrFail($sparepartId);
+
+                    if (! $sparepart->is_always_indent && $sparepart->stock < $qty) {
+                        throw new \RuntimeException(
+                            "Stok {$sparepart->name} tidak mencukupi (tersedia: {$sparepart->stock}, diminta: {$qty})."
+                        );
+                    }
+
+                    $unitPrice = (float) $sparepart->selling_price;
+                    $subtotal = $unitPrice * $qty;
+                    $computedTotal += $subtotal;
+
+                    $preparedItems[] = [
+                        'type' => 'sparepart',
+                        'model' => $sparepart,
+                        'quantity' => $qty,
+                        'price' => $unitPrice,
+                        'subtotal' => $subtotal,
+                    ];
+                }
+
+                foreach ($productEntries as $entry) {
+                    $product = Product::lockForUpdate()->findOrFail($entry['product_id']);
+                    $qty = (int) $entry['quantity'];
+
+                    if ($entry['variant_id'] !== null) {
+                        $variant = ProductVariant::where('product_id', $product->id)
+                            ->lockForUpdate()
+                            ->find($entry['variant_id']);
+
+                        if (! $variant) {
+                            throw new \RuntimeException("Varian produk {$product->name} tidak ditemukan.");
+                        }
+                    } else {
+                        $variant = $product->variants()
+                            ->where('stock_qty', '>', 0)
+                            ->orderBy('sort_order')
+                            ->orderBy('id')
+                            ->lockForUpdate()
+                            ->first();
+
+                        if (! $variant) {
+                            if ($product->variants()->exists()) {
+                                throw new \RuntimeException(
+                                    "Unit {$product->name} sudah tidak tersedia (stok ready habis)."
+                                );
+                            }
+                            $variant = $product->ensureDefaultVariant();
+                        }
+                    }
+
+                    if ($variant->stock_qty < $qty) {
+                        throw new \RuntimeException(
+                            "Stok {$product->name} ({$variant->displayLabel()}) tidak mencukupi (tersedia: {$variant->stock_qty}, diminta: {$qty})."
+                        );
+                    }
+
+                    $unitPrice = (float) $variant->selling_price;
+                    $subtotal = $unitPrice * $qty;
+                    $computedTotal += $subtotal;
+
+                    $preparedItems[] = [
+                        'type' => 'product',
+                        'model' => $product,
+                        'variant' => $variant,
+                        'quantity' => $qty,
+                        'price' => $unitPrice,
+                        'subtotal' => $subtotal,
+                    ];
                 }
 
                 $discount = (float) $validated['discount'];
@@ -216,18 +273,29 @@ class PosController extends Controller
                     } elseif ($entry['type'] === 'product') {
                         /** @var Product $product */
                         $product = $entry['model'];
+                        /** @var ProductVariant $variant */
+                        $variant = $entry['variant'];
+                        $qty = (int) $entry['quantity'];
 
                         PosTransactionItem::create([
                             'pos_transaction_id' => $pos->id,
                             'product_id' => $product->id,
-                            'quantity' => 1,
+                            'product_variant_id' => $variant->id,
+                            'quantity' => $qty,
                             'price' => $entry['price'],
                             'subtotal' => $entry['subtotal'],
                         ]);
 
-                        $product->update(['status' => ProductStatus::SOLD]);
+                        $variant->decrement('stock_qty', $qty);
+                        $variant->increment('sold_qty', $qty);
+                        $product->syncFromVariants();
 
-                        // Terbitkan kartu garansi otomatis jika laptop memiliki masa garansi > 0 hari
+                        $isMultiVariant = $product->variants()->count() > 1;
+                        $displayName = $isMultiVariant
+                            ? "{$product->name} ({$variant->displayLabel()})"
+                            : $product->name;
+
+                        // Terbitkan kartu garansi otomatis per unit jika masa garansi > 0 hari
                         if ((int) ($product->warranty_days ?? 0) > 0) {
                             $prefix = 'GAR-'.now()->format('Ymd').'-';
                             $lastWarranty = Warranty::where('warranty_code', 'like', $prefix.'%')
@@ -236,27 +304,30 @@ class PosController extends Controller
                                 ->first();
 
                             $nextSeq = $lastWarranty ? (int) substr($lastWarranty->warranty_code, -3) + 1 : 1;
-                            $warrantyCode = $prefix.str_pad((string) $nextSeq, 3, '0', STR_PAD_LEFT);
                             $endDate = now()->addDays((int) $product->warranty_days);
 
-                            Warranty::create([
-                                'pos_transaction_id' => $pos->id,
-                                'warranty_code' => $warrantyCode,
-                                'start_date' => now(),
-                                'end_date' => $endDate,
-                                'status' => WarrantyStatus::ACTIVE,
-                                'notes' => "Garansi Penjualan POS ({$invoiceNumber}) - {$product->name}",
-                            ]);
+                            for ($u = 0; $u < $qty; $u++) {
+                                $warrantyCode = $prefix.str_pad((string) ($nextSeq + $u), 3, '0', STR_PAD_LEFT);
 
-                            $issuedWarranties[] = [
-                                'warranty_code' => $warrantyCode,
-                                'end_date' => $endDate->locale('id')->translatedFormat('d M Y'),
-                            ];
+                                Warranty::create([
+                                    'pos_transaction_id' => $pos->id,
+                                    'warranty_code' => $warrantyCode,
+                                    'start_date' => now(),
+                                    'end_date' => $endDate,
+                                    'status' => WarrantyStatus::ACTIVE,
+                                    'notes' => "Garansi Penjualan POS ({$invoiceNumber}) - {$displayName}",
+                                ]);
+
+                                $issuedWarranties[] = [
+                                    'warranty_code' => $warrantyCode,
+                                    'end_date' => $endDate->locale('id')->translatedFormat('d M Y'),
+                                ];
+                            }
                         }
 
                         $receiptItems[] = [
-                            'name' => $product->name,
-                            'quantity' => 1,
+                            'name' => $displayName,
+                            'quantity' => $qty,
                             'price' => $entry['price'],
                             'subtotal' => $entry['subtotal'],
                         ];
@@ -301,10 +372,18 @@ class PosController extends Controller
             ]);
 
             return back();
-        } catch (\Exception $e) {
+        } catch (\RuntimeException $e) {
             Inertia::flash('toast', [
                 'type' => 'error',
                 'message' => $e->getMessage(),
+            ]);
+
+            return back();
+        } catch (\Throwable $e) {
+            Log::error('Gagal memproses checkout POS: '.$e->getMessage());
+            Inertia::flash('toast', [
+                'type' => 'error',
+                'message' => 'Terjadi kesalahan saat memproses transaksi POS. Silakan coba lagi.',
             ]);
 
             return back();

@@ -38,29 +38,31 @@ class IntentHandler
             return;
         }
 
+        $originalIntent = $intent;
+
         // 1. CEK INTENT SETUJU / BATAL
         if (in_array($intent, ['setuju', 'batal'])) {
             if ($serviceOrder) {
                 // [BUG FIXED]: Mencegah Race Condition dengan DB::transaction & Pessimistic Locking
-                $isProcessed = DB::transaction(function () use ($serviceOrder, $intent, $chatLog, $rawPhone, $source) {
-                    // Kunci baris data servis ini secara spesifik sampai operasi update selesai
+                // Eksekusi panggilan HTTP WA & Broadcast SETELAH transaksi commit agar lock DB tidak tertahan
+                $processedOrder = DB::transaction(function () use ($serviceOrder, $intent) {
                     $lockedOrder = ServiceOrder::where('id', $serviceOrder->id)->lockForUpdate()->first();
 
                     if ($lockedOrder && $lockedOrder->status->value === ServiceStatus::WAITING_APPROVAL->value) {
                         $newStatus = $intent === 'setuju' ? ServiceStatus::APPROVED : ServiceStatus::CANCELLED;
                         $lockedOrder->update(['status' => $newStatus]);
 
-                        event(new ServiceOrderBroadcast($lockedOrder, 'updated'));
-                        $this->handleKategori1($intent, $chatLog, $lockedOrder, $rawPhone, $source);
-
-                        return true;
+                        return $lockedOrder;
                     }
 
-                    return false;
+                    return null;
                 });
 
-                if ($isProcessed) {
-                    return; // Transaksi berhasi dieksekusi, hentikan AI di sini.
+                if ($processedOrder) {
+                    event(new ServiceOrderBroadcast($processedOrder, 'updated'));
+                    $this->handleKategori1($intent, $chatLog, $processedOrder, $rawPhone, $source);
+
+                    return; // Transaksi berhasil dieksekusi, hentikan AI di sini.
                 }
             }
             // Jika bukan status WAITING_APPROVAL (misal pelanggan baru/tamu bilang "oke"),
@@ -76,7 +78,7 @@ class IntentHandler
         }
 
         // Cek jika status sudah disetujui/dikerjakan (termasuk skenario multi-unit), lalu user mencoba batal
-        if (! $needsHumanHandoff && ($intent === 'batal' || preg_match('/\b(batal|cancel|gak jadi|ndak jadi|tdk jadi|tidak jadi|urung)\b/i', $lowercaseMessage))) {
+        if (! $needsHumanHandoff && ($originalIntent === 'batal' || preg_match('/\b(batal|cancel|gak jadi|ndak jadi|tdk jadi|tidak jadi|urung)\b/i', $lowercaseMessage))) {
             $lockedInProgressOrder = ($serviceOrder && in_array($serviceOrder->status->value, ['approved', 'in_progress'], true))
                 ? $serviceOrder
                 : ServiceOrder::whereHas('customer', function ($q) use ($rawPhone) {
@@ -265,13 +267,18 @@ class IntentHandler
                 $dp = (float) ($o->down_payment ?? 0);
                 $final = $o->final_cost !== null ? (float) $o->final_cost : null;
                 $est = (float) ($o->estimated_cost ?? 0);
-                $activeCost = ($final !== null && $final > 0) ? $final : $est;
+                $isCancelled = $o->status === ServiceStatus::CANCELLED;
+                $activeCost = $isCancelled
+                    ? (float) ($final ?? 0)
+                    : (($final !== null && $final > 0) ? $final : $est);
 
                 if ($activeCost > 0) {
                     $totalKnownCost += $activeCost;
                     $totalDp += $dp;
                     $rem = max(0, $activeCost - $dp);
                     $costText = 'Rp '.number_format($activeCost, 0, ',', '.').' (DP Rp '.number_format($dp, 0, ',', '.').', Sisa Rp '.number_format($rem, 0, ',', '.').')';
+                } elseif ($isCancelled) {
+                    $costText = 'Dibatalkan (Rp 0)';
                 } else {
                     $pendingEstimateCount++;
                     $costText = 'Menunggu hasil cek teknisi';
@@ -304,8 +311,12 @@ class IntentHandler
                 $warrantyText = 'Tanpa garansi';
                 if ($o->warranty) {
                     $wRaw = $o->warranty->status instanceof WarrantyStatus ? $o->warranty->status->value : (string) $o->warranty->status;
+                    $wIsExpired = $wRaw === 'active'
+                        && $o->warranty->end_date
+                        && Carbon::parse($o->warranty->end_date)->startOfDay()->lt(today());
+                    $wDisplay = $wIsExpired ? 'EXPIRED' : strtoupper($wRaw);
                     $wEnd = $o->warranty->end_date ? Carbon::parse($o->warranty->end_date)->translatedFormat('d M Y') : '-';
-                    $warrantyText = "Garansi {$o->warranty->warranty_code} (".strtoupper($wRaw).", s/d {$wEnd})";
+                    $warrantyText = "Garansi {$o->warranty->warranty_code} ({$wDisplay}, s/d {$wEnd})";
                 }
                 $lines[] = "  * Nota {$o->order_number} | Unit: {$unit} | Status: {$o->status->label()} | {$warrantyText}";
             }
@@ -333,19 +344,22 @@ class IntentHandler
             : (string) $chatLog->message;
         $systemContext = self::buildCustomerContext($rawPhone, $serviceOrder, $intent);
 
-        if ($serviceOrder) {
-            $serviceOrder->update(['last_customer_message' => $originalMessage]);
-        }
-
-        // Pass history AND system context ke constructor
-        $csAgent = new CustomerService($history, $systemContext);
+        // Pass history, system context & verified caller phone ke constructor
+        $csAgent = new CustomerService($history, $systemContext, $rawPhone, false);
 
         // HANYA kirim pesan asli pelanggan (tanpa tambahan instruksi kaku)
-        $aiResponse = (string) $csAgent->prompt($originalMessage);
+        $responseObj = $csAgent->prompt($originalMessage);
+        $aiResponse = (string) $responseObj;
 
-        // Estimasi token manual
-        $csPromptTokens = (int) ceil(str_word_count((string) $csAgent->instructions().' '.$systemContext.' '.$originalMessage.' '.json_encode($history)) * 1.5);
-        $csCompletionTokens = (int) ceil(str_word_count($aiResponse) * 1.5);
+        // Ambil token asli dari provider SDK bila tersedia; fallback estimasi akurat tanpa double-count $systemContext
+        $sdkPromptTokens = (int) ($responseObj->usage->promptTokens ?? 0);
+        $sdkCompletionTokens = (int) ($responseObj->usage->completionTokens ?? 0);
+        $csPromptTokens = $sdkPromptTokens > 0
+            ? $sdkPromptTokens
+            : (int) ceil(str_word_count((string) $csAgent->instructions().' '.$originalMessage.' '.json_encode($history)) * 1.5);
+        $csCompletionTokens = $sdkCompletionTokens > 0
+            ? $sdkCompletionTokens
+            : (int) ceil(str_word_count($aiResponse) * 1.5);
 
         // Update token dari pipeline sblmnya jika ada
         $existingPrompt = $chatLog->llm_prompt_tokens ?? 0;
@@ -376,9 +390,22 @@ class IntentHandler
             'llm_raw_response' => ['error' => $alasan],
         ]);
 
-        $admins = User::all();
-        Notification::send($admins, new RequiresHumanAttention($chatLog));
+        try {
+            $admins = User::where('is_active', true)
+                ->where(function ($q) {
+                    $q->whereHas('roles', fn ($qr) => $qr->where('name', 'administrator'))
+                        ->orWhereHas('roles.permissions', fn ($qp) => $qp->where('name', 'chat.manage'))
+                        ->orWhereHas('permissions', fn ($qp) => $qp->where('name', 'chat.manage'));
+                })
+                ->get();
 
-        event(new ChatRequiresHuman($chatLog));
+            if ($admins->isNotEmpty()) {
+                Notification::send($admins, new RequiresHumanAttention($chatLog));
+            }
+
+            event(new ChatRequiresHuman($chatLog));
+        } catch (\Throwable $e) {
+            Log::warning('Gagal mengirim notifikasi human handoff: '.$e->getMessage());
+        }
     }
 }

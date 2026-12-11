@@ -14,10 +14,10 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
     waiting_approval: { label: "Menunggu Konfirmasi", color: "#f97316" },
     approved: { label: "Disetujui", color: "#14b8a6" },
     in_progress: { label: "Sedang Diperbaiki", color: "#2563eb" },
-    completed: { label: "Selesai (Siap Diambil)", color: "#10b981" },
+    completed: { label: "Siap Diambil", color: "#10b981" },
     taken: { label: "Sudah Diambil", color: "#059669" },
     cancelled: { label: "Dibatalkan", color: "#ef4444" },
-    returned: { label: "Dikembalikan (Batal)", color: "#64748b" },
+    returned: { label: "Dikembalikan", color: "#64748b" },
 };
 
 const chartConfig = Object.fromEntries(

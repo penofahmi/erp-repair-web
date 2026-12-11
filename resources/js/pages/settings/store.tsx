@@ -95,6 +95,7 @@ export default function StoreSettings({ store }: { store: any }) {
             description: string;
             icon: string;
         }>,
+        _sync_sections: true,
     });
 
     const handleSubmit: FormEventHandler = (e) => {
@@ -102,10 +103,17 @@ export default function StoreSettings({ store }: { store: any }) {
         post('/settings/store', {
             preserveScroll: true,
             forceFormData: true,
-            onSuccess: () => {
-                setData('logo', null);
-                setData('remove_logo', false);
-                setData('new_slider_images', []);
+            onSuccess: (page) => {
+                const updatedStore = (page.props as any)?.store;
+                setData((prev) => ({
+                    ...prev,
+                    logo: null,
+                    remove_logo: false,
+                    new_slider_images: [],
+                    existing_slider_images: Array.isArray(updatedStore?.slider_images)
+                        ? updatedStore.slider_images
+                        : prev.existing_slider_images,
+                }));
                 setNewSliderPreviews([]);
             },
         });
@@ -196,19 +204,20 @@ export default function StoreSettings({ store }: { store: any }) {
         <>
             <Head title="Pengaturan Toko" />
 
-            <div className="flex flex-col gap-6">
-                <Heading
-                    title="Pengaturan Toko & Landing Page"
-                    description="Kelola logo, identitas toko, kontak, dan konten halaman depan. Perubahan otomatis sinkron ke Sidebar Admin, Login, Landing Page, Struk POS, dan PDF."
-                />
+            <div className="flex flex-1 flex-col gap-6 p-4 md:p-6">
+                <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+                    <Heading
+                        title="Pengaturan Toko"
+                        description="Kelola identitas, logo, kontak, dan konten halaman depan."
+                    />
 
                 <form onSubmit={handleSubmit} className="space-y-6">
                     {/* Identitas & Logo */}
                     <Card>
                         <CardHeader>
-                            <CardTitle className="text-base">Identitas &amp; Logo Toko</CardTitle>
+                            <CardTitle className="text-base">Identitas &amp; Logo</CardTitle>
                             <CardDescription className="text-xs">
-                                Logo &amp; nama toko tampil di Sidebar Admin, Halaman Login, Tab Browser (Favicon), Landing Page, Struk POS, dan Kop PDF.
+                                Tampil di sidebar, halaman login, struk, nota PDF, dan halaman depan.
                             </CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-5">
@@ -226,7 +235,7 @@ export default function StoreSettings({ store }: { store: any }) {
                                 </div>
 
                                 <div className="flex-1 space-y-2">
-                                    <Label htmlFor="store_logo">Logo Toko (PNG / WebP / JPG / SVG, Maks 2MB)</Label>
+                                    <Label htmlFor="store_logo">Logo Toko</Label>
                                     <div className="flex flex-wrap items-center gap-2">
                                         <Input
                                             id="store_logo"
@@ -250,7 +259,7 @@ export default function StoreSettings({ store }: { store: any }) {
                                     </div>
                                     <InputError message={errors.logo} />
                                     <p className="text-xs text-muted-foreground">
-                                        Disarankan PNG transparan rasio persegi atau horizontal agar tajam di mode terang maupun gelap.
+                                        Format PNG, JPG, WebP, atau SVG maksimal 2 MB. Disarankan latar transparan.
                                     </p>
                                 </div>
                             </div>
@@ -273,35 +282,37 @@ export default function StoreSettings({ store }: { store: any }) {
                     {/* Hero Landing Page */}
                     <Card>
                         <CardHeader>
-                            <CardTitle className="text-base">Teks Hero &amp; Slider Latar Belakang</CardTitle>
+                            <CardTitle className="text-base">Hero &amp; Slider</CardTitle>
                             <CardDescription className="text-xs">
-                                Konten utama pada bagian paling atas halaman depan publik.
+                                Konten utama di bagian atas halaman depan.
                             </CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-4">
                             <div className="space-y-2">
-                                <Label htmlFor="hero_badge">Teks Lencana (Hero Badge)</Label>
+                                <Label htmlFor="hero_badge">Lencana Hero</Label>
                                 <Input
                                     id="hero_badge"
                                     value={data.hero_badge}
                                     onChange={(e) => setData('hero_badge', e.target.value)}
                                     placeholder="Contoh: Pusat Layanan Terpercaya di Pontianak"
                                 />
+                                <InputError message={errors.hero_badge} />
                             </div>
 
                             <div className="grid gap-4 sm:grid-cols-2">
                                 <div className="space-y-2">
-                                    <Label htmlFor="hero_headline">Judul Slogan (Hero Headline)</Label>
+                                    <Label htmlFor="hero_headline">Judul Utama</Label>
                                     <Input
                                         id="hero_headline"
                                         value={data.hero_headline}
                                         onChange={(e) => setData('hero_headline', e.target.value)}
                                         placeholder="Contoh: Solusi Cerdas untuk"
                                     />
+                                    <InputError message={errors.hero_headline} />
                                 </div>
                                 <div className="space-y-2">
                                     <Label htmlFor="hero_headline_highlight">
-                                        Teks Judul Disorot (Berwarna)
+                                        Teks Sorotan
                                     </Label>
                                     <Input
                                         id="hero_headline_highlight"
@@ -311,12 +322,13 @@ export default function StoreSettings({ store }: { store: any }) {
                                         }
                                         placeholder="Contoh: Laptop & Servis"
                                     />
+                                    <InputError message={errors.hero_headline_highlight} />
                                 </div>
                             </div>
 
                             <div className="space-y-2">
                                 <Label htmlFor="hero_description">
-                                    Deskripsi Slogan (Hero &amp; Footer)
+                                    Deskripsi Singkat
                                 </Label>
                                 <Textarea
                                     id="hero_description"
@@ -324,10 +336,11 @@ export default function StoreSettings({ store }: { store: any }) {
                                     value={data.hero_description}
                                     onChange={(e) => setData('hero_description', e.target.value)}
                                 />
+                                <InputError message={errors.hero_description} />
                             </div>
 
                             <div className="space-y-3 border-t pt-4">
-                                <Label>Gambar Slider Latar Belakang (Hero Background)</Label>
+                                <Label>Gambar Slider</Label>
 
                                 {(data.existing_slider_images.length > 0 ||
                                     newSliderPreviews.length > 0) && (
@@ -389,13 +402,15 @@ export default function StoreSettings({ store }: { store: any }) {
                                     />
                                     <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                                         <ImagePlus className="h-3.5 w-3.5" />
-                                        Bisa pilih banyak sekaligus (maks 4MB/gambar)
+                                        Maksimal 4 MB per gambar
                                     </span>
                                 </div>
                                 <InputError
                                     message={
                                         errors.new_slider_images ||
-                                        (errors as any)['new_slider_images.0']
+                                        Object.entries(errors).find(([key]) =>
+                                            key.startsWith('new_slider_images.'),
+                                        )?.[1]
                                     }
                                 />
                             </div>
@@ -419,6 +434,7 @@ export default function StoreSettings({ store }: { store: any }) {
                                         value={data.address}
                                         onChange={(e) => setData('address', e.target.value)}
                                     />
+                                    <InputError message={errors.address} />
                                 </div>
                                 <div className="space-y-2">
                                     <Label htmlFor="open_hours">Jam Buka</Label>
@@ -427,6 +443,7 @@ export default function StoreSettings({ store }: { store: any }) {
                                         value={data.open_hours}
                                         onChange={(e) => setData('open_hours', e.target.value)}
                                     />
+                                    <InputError message={errors.open_hours} />
                                 </div>
                                 <div className="space-y-2">
                                     <Label htmlFor="phone">Nomor Telepon / WhatsApp</Label>
@@ -436,21 +453,23 @@ export default function StoreSettings({ store }: { store: any }) {
                                         onChange={(e) => setData('phone', e.target.value)}
                                         placeholder="+62 821-5485-3612"
                                     />
+                                    <InputError message={errors.phone} />
                                 </div>
                                 <div className="space-y-2">
-                                    <Label htmlFor="whatsapp_url">Link WhatsApp (wa.me/...)</Label>
+                                    <Label htmlFor="whatsapp_url">Tautan WhatsApp</Label>
                                     <Input
                                         id="whatsapp_url"
                                         value={data.whatsapp_url}
                                         onChange={(e) => setData('whatsapp_url', e.target.value)}
                                         placeholder="https://wa.me/6282154853612"
                                     />
+                                    <InputError message={errors.whatsapp_url} />
                                 </div>
                             </div>
 
                             <div className="space-y-2 border-t pt-4">
                                 <Label htmlFor="map_embed_url">
-                                    Link Embed Google Maps (src iframe)
+                                    Embed Google Maps
                                 </Label>
                                 <Input
                                     id="map_embed_url"
@@ -458,6 +477,7 @@ export default function StoreSettings({ store }: { store: any }) {
                                     onChange={(e) => setData('map_embed_url', e.target.value)}
                                     placeholder="https://www.google.com/maps/embed?..."
                                 />
+                                <InputError message={errors.map_embed_url} />
                             </div>
                         </CardContent>
                     </Card>
@@ -479,6 +499,7 @@ export default function StoreSettings({ store }: { store: any }) {
                                     onChange={(e) => setData('facebook_url', e.target.value)}
                                     placeholder="https://facebook.com/..."
                                 />
+                                <InputError message={errors.facebook_url} />
                             </div>
                             <div className="space-y-2">
                                 <Label htmlFor="instagram_url">Instagram URL</Label>
@@ -488,6 +509,7 @@ export default function StoreSettings({ store }: { store: any }) {
                                     onChange={(e) => setData('instagram_url', e.target.value)}
                                     placeholder="https://instagram.com/..."
                                 />
+                                <InputError message={errors.instagram_url} />
                             </div>
                             <div className="space-y-2">
                                 <Label htmlFor="tiktok_url">TikTok URL</Label>
@@ -497,6 +519,7 @@ export default function StoreSettings({ store }: { store: any }) {
                                     onChange={(e) => setData('tiktok_url', e.target.value)}
                                     placeholder="https://tiktok.com/@..."
                                 />
+                                <InputError message={errors.tiktok_url} />
                             </div>
                             <div className="space-y-2">
                                 <Label htmlFor="youtube_url">YouTube URL</Label>
@@ -506,6 +529,7 @@ export default function StoreSettings({ store }: { store: any }) {
                                     onChange={(e) => setData('youtube_url', e.target.value)}
                                     placeholder="https://youtube.com/..."
                                 />
+                                <InputError message={errors.youtube_url} />
                             </div>
                         </CardContent>
                     </Card>
@@ -517,7 +541,7 @@ export default function StoreSettings({ store }: { store: any }) {
                                 <div>
                                     <CardTitle className="text-base">Daftar Layanan</CardTitle>
                                     <CardDescription className="text-xs">
-                                        Layanan yang ditawarkan toko (Servis, Tukar Tambah, Jual Beli, dll).
+                                        Layanan utama yang ditampilkan di halaman depan.
                                     </CardDescription>
                                 </div>
                                 <Button type="button" onClick={addService} variant="outline" size="sm">
@@ -607,10 +631,10 @@ export default function StoreSettings({ store }: { store: any }) {
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div>
                                     <CardTitle className="text-base">
-                                        Kenapa Memilih Kami (Keunggulan)
+                                        Keunggulan Toko
                                     </CardTitle>
                                     <CardDescription className="text-xs">
-                                        Poin-poin keunggulan toko yang ditampilkan pada halaman depan.
+                                        Poin keunggulan yang ditampilkan di halaman depan.
                                     </CardDescription>
                                 </div>
                                 <Button type="button" onClick={addFeature} variant="outline" size="sm">
@@ -710,6 +734,7 @@ export default function StoreSettings({ store }: { store: any }) {
                         </Button>
                     </div>
                 </form>
+                </div>
             </div>
         </>
     );

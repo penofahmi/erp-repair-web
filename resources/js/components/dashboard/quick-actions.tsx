@@ -1,10 +1,9 @@
-import { Link, usePage } from '@inertiajs/react';
+import { Link } from '@inertiajs/react';
 import { ArrowRight, Bookmark, Columns3, PlusCircle, ShoppingCart, Wallet } from 'lucide-react';
+import { usePermission } from '@/hooks/use-permission';
 
 export function QuickActions() {
-    const { auth } = usePage<any>().props;
-    const roles: string[] = auth?.user?.roles ?? [];
-    const canTransact = roles.includes('administrator') || roles.includes('pegawai');
+    const { can } = usePermission();
 
     const actions = [
         {
@@ -13,7 +12,7 @@ export function QuickActions() {
             href: '/services',
             icon: PlusCircle,
             iconClass: 'bg-blue-100 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400',
-            show: true,
+            show: can('services.view'),
         },
         {
             label: 'Kanban Teknisi',
@@ -21,15 +20,15 @@ export function QuickActions() {
             href: '/kanban',
             icon: Columns3,
             iconClass: 'bg-purple-100 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400',
-            show: true,
+            show: can('services.view'),
         },
         {
-            label: 'Kasir (POS)',
+            label: 'Penjualan',
             sub: 'Jual laptop & sparepart',
             href: '/sales/pos',
             icon: ShoppingCart,
             iconClass: 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400',
-            show: canTransact,
+            show: can('sales.pos'),
         },
         {
             label: 'Arus Kas',
@@ -37,7 +36,7 @@ export function QuickActions() {
             href: '/finance/cashflow',
             icon: Wallet,
             iconClass: 'bg-amber-100 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400',
-            show: canTransact,
+            show: can('finance.cashflow.view'),
         },
         {
             label: 'Pesanan Daring',
@@ -45,9 +44,13 @@ export function QuickActions() {
             href: '/sales/online',
             icon: Bookmark,
             iconClass: 'bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400',
-            show: canTransact,
+            show: can('sales.online_booking'),
         },
     ].filter((item) => item.show);
+
+    if (actions.length === 0) {
+        return null;
+    }
 
     return (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">

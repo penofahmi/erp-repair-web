@@ -23,7 +23,12 @@ class CustomerService implements Agent, Conversational, HasTools
 {
     use Promptable;
 
-    public function __construct(protected array $chatHistory = [], protected string $systemContext = '') {}
+    public function __construct(
+        protected array $chatHistory = [],
+        protected string $systemContext = '',
+        protected ?string $verifiedPhone = null,
+        protected bool $isPublicChannel = false,
+    ) {}
 
     protected function resolveStoreIdentity(): string
     {
@@ -55,6 +60,10 @@ class CustomerService implements Agent, Conversational, HasTools
         $storeInfo = $this->resolveStoreIdentity();
         $catalogUrl = url('/katalog');
 
+        $privacyRule = $this->isPublicChannel
+            ? "\n7. **Verifikasi Privasi Web Publik**: Sebelum mengecek nota servis (`SRV-...`), booking (`BKG-...`), atau garansi (`GAR-...`), WAJIB minta 4 digit terakhir nomor WhatsApp terdaftar milik pelanggan lalu kirim ke parameter `phone_last4`. Jangan pernah membuka data pelanggan lain."
+            : '';
+
         return <<<PROMPT
 Anda adalah CS Virtual yang ramah dan cerdas di toko komputer berikut:
 {$storeInfo}
@@ -73,7 +82,7 @@ ATURAN WAJIB & ANTI-HALUSINASI (HARUS DIPATUHI 100%):
 3. **Jika Data Tidak Ditemukan**: Akui dengan jujur & sopan (jangan mengada-ada), lalu arahkan pelanggan untuk menunggu balasan Admin atau datang langsung cek fisik di toko.
 4. **Kerahasiaan Internal**: JANGAN PERNAH membocorkan informasi internal, HPP/harga modal, atau struktur sistem.
 5. **Konsultasi Kerusakan**: Beri 1 kalimat singkat kemungkinan penyebabnya, lalu arahkan cek fisik di toko (jangan beri tutorial bongkar sendiri yang berisiko).
-6. **Tanpa Tanda Tangan**: JANGAN tambahkan "-CS", "-Admin", "— Asisten AI", "— Sistem Otomatis", atau tanda tangan apa pun di akhir pesan karena sistem akan menambahkannya otomatis.
+6. **Tanpa Tanda Tangan**: JANGAN tambahkan "-CS", "-Admin", "— Asisten AI", "— Sistem Otomatis", atau tanda tangan apa pun di akhir pesan karena sistem akan menambahkannya otomatis.{$privacyRule}
 
 KONTEKS PELANGGAN SAAT INI (Gunakan langsung jika relevan, jangan ditanyakan ulang):
 {$this->systemContext}
@@ -96,11 +105,11 @@ PROMPT;
     public function tools(): iterable
     {
         return [
-            new CheckServiceStatus,
+            new CheckServiceStatus($this->verifiedPhone, $this->isPublicChannel),
             new SearchServiceHistory,
             new SearchProductCatalog,
             new SearchSparePartCatalog,
-            new CheckBookingAndWarranty,
+            new CheckBookingAndWarranty($this->verifiedPhone, $this->isPublicChannel),
         ];
     }
 }

@@ -19,6 +19,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 
 class ServiceOrderController extends Controller
 {
@@ -38,7 +39,7 @@ class ServiceOrderController extends Controller
         $query = ServiceOrder::query()->with([
             'customer' => fn ($q) => $q->withTrashed(),
             'device' => fn ($q) => $q->withTrashed(),
-            'spareParts',
+            'spareParts' => fn ($q) => $q->withTrashed(),
             'transactions',
             'warranty',
         ]);
@@ -86,7 +87,7 @@ class ServiceOrderController extends Controller
         $services = ServiceOrder::with([
             'customer' => fn ($q) => $q->withTrashed(),
             'device' => fn ($q) => $q->withTrashed(),
-            'spareParts',
+            'spareParts' => fn ($q) => $q->withTrashed(),
             'transactions',
         ])
             ->whereNotIn('status', [ServiceStatus::TAKEN->value, ServiceStatus::RETURNED->value])
@@ -150,7 +151,7 @@ class ServiceOrderController extends Controller
             'createdBy:id,name',
             'technician:id,name',
             'handedOverBy:id,name',
-            'spareParts',
+            'spareParts' => fn ($q) => $q->withTrashed(),
             'warranty',
             'transactions.user:id,name',
         ]);
@@ -170,13 +171,13 @@ class ServiceOrderController extends Controller
         $oldStatus = $serviceOrder->status->value;
         $newStatus = $request->input('status');
 
-        // Proteksi tambahan: hanya administrator & pegawai yang dapat melakukan rollback dari taken/returned
+        // Proteksi tambahan: hanya staf dengan izin bypass/edit penuh yang dapat melakukan rollback dari taken/returned
         if (in_array($oldStatus, [ServiceStatus::TAKEN->value, ServiceStatus::RETURNED->value], true)
             && ! in_array($newStatus, [ServiceStatus::TAKEN->value, ServiceStatus::RETURNED->value], true)
-            && ! $user->hasAnyRole(['administrator', 'pegawai'])
+            && ! $user->canAny(['services.bypass_status', 'services.edit_full'])
         ) {
             return $this->errorResponse(
-                'Hanya Administrator atau Pegawai yang dapat melakukan rollback status nota selesai/dikembalikan.',
+                'Anda tidak memiliki izin untuk melakukan rollback status nota selesai/dikembalikan.',
                 403,
                 null,
                 'FORBIDDEN_ROLLBACK'
@@ -220,11 +221,9 @@ class ServiceOrderController extends Controller
 
         $orderNumber = $serviceOrder->order_number;
 
-        event(new ServiceOrderBroadcast($serviceOrder, 'deleted'));
+        $this->serviceOrderService->deleteOrder($serviceOrder);
 
-        $serviceOrder->transactions()->delete();
-        $serviceOrder->warranty()->delete();
-        $serviceOrder->delete();
+        event(new ServiceOrderBroadcast($serviceOrder, 'deleted'));
 
         return $this->successResponse(null, "Servisan {$orderNumber} telah dihapus.");
     }
@@ -234,8 +233,21 @@ class ServiceOrderController extends Controller
      */
     public function attachSparepart(Request $request, ServiceOrder $serviceOrder): JsonResponse
     {
+        if (in_array($serviceOrder->status->value, [
+            ServiceStatus::TAKEN->value,
+            ServiceStatus::RETURNED->value,
+            ServiceStatus::CANCELLED->value,
+        ], true)) {
+            return $this->errorResponse(
+                'Tidak dapat memasang sparepart pada servisan yang sudah diambil, dikembalikan, atau dibatalkan.',
+                422,
+                null,
+                'SPAREPART_LOCKED'
+            );
+        }
+
         $validated = $request->validate([
-            'spare_part_id' => ['required', 'integer', 'exists:spare_parts,id'],
+            'spare_part_id' => ['required', 'integer', Rule::exists('spare_parts', 'id')->whereNull('deleted_at')],
             'quantity' => ['required', 'integer', 'min:1'],
         ]);
 
@@ -248,7 +260,7 @@ class ServiceOrderController extends Controller
         $serviceOrder->load([
             'customer' => fn ($q) => $q->withTrashed(),
             'device' => fn ($q) => $q->withTrashed(),
-            'spareParts',
+            'spareParts' => fn ($q) => $q->withTrashed(),
             'transactions',
             'warranty',
         ]);
@@ -270,12 +282,24 @@ class ServiceOrderController extends Controller
      */
     public function detachSparepart(ServiceOrder $serviceOrder, int $pivotId): JsonResponse
     {
+        if (in_array($serviceOrder->status->value, [
+            ServiceStatus::TAKEN->value,
+            ServiceStatus::RETURNED->value,
+        ], true)) {
+            return $this->errorResponse(
+                'Tidak dapat melepas sparepart pada servisan yang sudah diserahterimakan.',
+                422,
+                null,
+                'ORDER_FINALIZED'
+            );
+        }
+
         $sparePart = $this->serviceOrderService->detachSparepart($serviceOrder, $pivotId);
 
         $serviceOrder->load([
             'customer' => fn ($q) => $q->withTrashed(),
             'device' => fn ($q) => $q->withTrashed(),
-            'spareParts',
+            'spareParts' => fn ($q) => $q->withTrashed(),
             'transactions',
             'warranty',
         ]);
@@ -350,14 +374,21 @@ class ServiceOrderController extends Controller
             'createdBy:id,name',
             'technician:id,name',
             'handedOverBy:id,name',
-            'spareParts',
+            'spareParts' => fn ($q) => $q->withTrashed(),
             'warranty',
             'transactions',
         ]);
 
         $store = StoreSetting::first();
-        $finalCost = (float) ($serviceOrder->final_cost ?? $serviceOrder->estimated_cost ?? 0);
+        $statusVal = $serviceOrder->status->value;
+        $isCancelledOrReturned = in_array($statusVal, [ServiceStatus::CANCELLED->value, ServiceStatus::RETURNED->value], true);
+        $finalCost = $isCancelledOrReturned
+            ? (float) ($serviceOrder->final_cost ?? 0)
+            : (float) ($serviceOrder->final_cost ?? $serviceOrder->estimated_cost ?? 0);
         $downPayment = (float) ($serviceOrder->down_payment ?? 0);
+        $remaining = in_array($statusVal, [ServiceStatus::TAKEN->value, ServiceStatus::RETURNED->value], true)
+            ? 0.0
+            : max(0.0, $finalCost - $downPayment);
 
         return $this->successResponse([
             'store' => [
@@ -385,7 +416,7 @@ class ServiceOrderController extends Controller
                 'estimated_cost' => (float) ($serviceOrder->estimated_cost ?? 0),
                 'final_cost' => $finalCost,
                 'down_payment' => $downPayment,
-                'remaining' => max(0, $finalCost - $downPayment),
+                'remaining' => $remaining,
                 'warranty' => $serviceOrder->warranty ? [
                     'code' => $serviceOrder->warranty->warranty_code,
                     'end_date' => $serviceOrder->warranty->end_date?->format('d/m/Y'),
@@ -400,15 +431,22 @@ class ServiceOrderController extends Controller
      */
     public function searchCustomer(Request $request): JsonResponse
     {
-        $queryText = (string) ($request->query('q') ?? $request->query('phone', ''));
+        $queryText = trim((string) ($request->query('q') ?? $request->query('phone', '')));
         if (strlen($queryText) < 3) {
             return $this->successResponse([], 'Masukkan minimal 3 karakter.');
         }
 
-        $customers = Customer::with('devices')
-            ->where(function ($q) use ($queryText) {
+        $digits = preg_replace('/\D+/', '', $queryText) ?? '';
+        $normalized62 = str_starts_with($digits, '0') ? '62'.substr($digits, 1) : (str_starts_with($digits, '8') ? '62'.$digits : $digits);
+
+        $customers = Customer::with('devices:id,customer_id,device_type,brand,model,serial_number')
+            ->select(['id', 'name', 'phone', 'address'])
+            ->where(function ($q) use ($queryText, $normalized62) {
                 $q->where('phone', 'like', "%{$queryText}%")
                     ->orWhere('name', 'like', "%{$queryText}%");
+                if ($normalized62 !== '' && $normalized62 !== $queryText) {
+                    $q->orWhere('phone', 'like', "%{$normalized62}%");
+                }
             })
             ->limit(10)
             ->get();
@@ -416,4 +454,3 @@ class ServiceOrderController extends Controller
         return $this->successResponse($customers, 'Hasil pencarian pelanggan.');
     }
 }
-

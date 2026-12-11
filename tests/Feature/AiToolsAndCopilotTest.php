@@ -22,6 +22,7 @@ use App\Models\OnlineBooking;
 use App\Models\Product;
 use App\Models\ServiceOrder;
 use App\Models\SparePart;
+use App\Models\User;
 use App\Models\Warranty;
 use App\Services\Ai\ChatbotPipeline;
 use App\Services\Ai\IntentHandler;
@@ -91,6 +92,7 @@ test('SearchSparePartCatalog menampilkan harga jual & status stok tanpa membocor
 });
 
 test('CheckServiceStatus membaca enum WarrantyStatus tanpa crash dan menghitung sisa bayar akurat', function () {
+    $staff = User::factory()->create();
     $customer = Customer::create(['name' => 'Tono', 'phone' => '6281200001111']);
     $device = $customer->devices()->create([
         'device_type' => 'Laptop',
@@ -109,6 +111,7 @@ test('CheckServiceStatus membaca enum WarrantyStatus tanpa crash dan menghitung 
         'down_payment' => 150000,
         'is_unit_left_at_store' => true,
         'technician_notes' => 'Keyboard baru terpasang normal',
+        'created_by' => $staff->id,
     ]);
 
     Warranty::create([
@@ -157,6 +160,7 @@ test('CheckServiceStatus membaca enum WarrantyStatus tanpa crash dan menghitung 
 });
 
 test('SearchServiceHistory mengabaikan tiket Rp 0 agar tidak melaporkan kisaran Rp 0', function () {
+    $staff = User::factory()->create();
     $customer = Customer::create(['name' => 'Sari', 'phone' => '6281200002222']);
     $device = $customer->devices()->create([
         'device_type' => 'Laptop',
@@ -172,6 +176,7 @@ test('SearchServiceHistory mengabaikan tiket Rp 0 agar tidak melaporkan kisaran 
         'complaint' => 'KLAIM GARANSI - Ganti LCD',
         'status' => ServiceStatus::TAKEN,
         'final_cost' => 0,
+        'created_by' => $staff->id,
     ]);
 
     // Tiket berbayar asli Rp 650.000
@@ -182,6 +187,7 @@ test('SearchServiceHistory mengabaikan tiket Rp 0 agar tidak melaporkan kisaran 
         'complaint' => 'Ganti LCD pecah',
         'status' => ServiceStatus::TAKEN,
         'final_cost' => 650000,
+        'created_by' => $staff->id,
     ]);
 
     $tool = new SearchServiceHistory;
@@ -217,6 +223,7 @@ test('AdminAssistant menerapkan RBAC ketat: teknisi tidak mendapat tool keuangan
         ->and($adminInv)->toContain('9.876.543');
 
     // Pastikan GetServiceQueueSummary berfungsi untuk filter ready_pickup & overview
+    $staff = User::factory()->create();
     $cust = Customer::create(['name' => 'Rudi', 'phone' => '6281211112222']);
     $dev = $cust->devices()->create(['device_type' => 'Laptop', 'brand' => 'Asus', 'model' => 'VivoBook']);
     ServiceOrder::create([
@@ -227,6 +234,7 @@ test('AdminAssistant menerapkan RBAC ketat: teknisi tidak mendapat tool keuangan
         'status' => ServiceStatus::COMPLETED,
         'final_cost' => 350000,
         'down_payment' => 100000,
+        'created_by' => $staff->id,
     ]);
 
     $queueTool = new GetServiceQueueSummary;
@@ -253,6 +261,7 @@ test('IntentHandler otomatis ubah waiting_approval ke APPROVED (setuju) & CANCEL
     BotAutoReply::create(['intent_name' => 'setuju', 'response_text' => 'Siap Kak, unit segera kami kerjakan!']);
     BotAutoReply::create(['intent_name' => 'batal', 'response_text' => 'Baik Kak, servis kami batalkan ya.']);
 
+    $staff = User::factory()->create();
     $customer = Customer::create(['name' => 'Fajar', 'phone' => '6281277778888']);
     $device = $customer->devices()->create([
         'device_type' => 'Laptop',
@@ -267,6 +276,7 @@ test('IntentHandler otomatis ubah waiting_approval ke APPROVED (setuju) & CANCEL
         'complaint' => 'Ganti kipas',
         'status' => ServiceStatus::WAITING_APPROVAL,
         'estimated_cost' => 250000,
+        'created_by' => $staff->id,
     ]);
 
     $handler = new IntentHandler;
@@ -314,6 +324,7 @@ test('IntentHandler otomatis ubah waiting_approval ke APPROVED (setuju) & CANCEL
         'complaint' => 'Ganti motherboard mahal',
         'status' => ServiceStatus::WAITING_APPROVAL,
         'estimated_cost' => 1800000,
+        'created_by' => $staff->id,
     ]);
 
     $chatBatalSah = ChatLog::create([
@@ -333,6 +344,7 @@ test('IntentHandler otomatis ubah waiting_approval ke APPROVED (setuju) & CANCEL
 });
 
 test('IntentHandler::buildCustomerContext memuat seluruh unit aktif pelanggan multi-unit beserta total biaya gabungan', function () {
+    $staff = User::factory()->create();
     $customer = Customer::create(['name' => 'Peno', 'phone' => '6283871471606']);
     $axioo = $customer->devices()->create(['device_type' => 'Laptop', 'brand' => 'Axioo', 'model' => 'Aspire 5']);
     $mac = $customer->devices()->create(['device_type' => 'Laptop', 'brand' => 'Apple', 'model' => 'M1']);
@@ -346,6 +358,7 @@ test('IntentHandler::buildCustomerContext memuat seluruh unit aktif pelanggan mu
         'status' => ServiceStatus::APPROVED,
         'estimated_cost' => 800000,
         'is_unit_left_at_store' => true,
+        'created_by' => $staff->id,
     ]);
 
     ServiceOrder::create([
@@ -356,6 +369,7 @@ test('IntentHandler::buildCustomerContext memuat seluruh unit aktif pelanggan mu
         'status' => ServiceStatus::APPROVED,
         'estimated_cost' => 1000000,
         'is_unit_left_at_store' => true,
+        'created_by' => $staff->id,
     ]);
 
     $latestOrder = ServiceOrder::create([
@@ -366,6 +380,7 @@ test('IntentHandler::buildCustomerContext memuat seluruh unit aktif pelanggan mu
         'status' => ServiceStatus::WAITING_CHECKING,
         'estimated_cost' => 0,
         'is_unit_left_at_store' => true,
+        'created_by' => $staff->id,
     ]);
 
     $context = IntentHandler::buildCustomerContext('6283871471606', $latestOrder, 'lainnya');
@@ -458,4 +473,3 @@ test('ProcessInboundWaMessage melakukan debouncing & menggabungkan pesan putus-p
         ->and($msg3->fresh()->handling_status)->toBe('processed')
         ->and($msg3->fresh()->message)->toBe('kalau masih buka mau cek laptop');
 });
-

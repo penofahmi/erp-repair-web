@@ -32,9 +32,26 @@ class DashboardController extends Controller
     {
         $period = (string) $request->query('period', 'today');
         $user = $request->user();
-        $includeFinance = $user->hasAnyRole(['administrator', 'pegawai']);
+
+        if ($user && $user->roles()->exists() && ! $user->can('dashboard.view')) {
+            return $this->errorResponse(
+                'Role Anda tidak memiliki izin untuk mengakses Dashboard.',
+                403,
+                null,
+                'FORBIDDEN'
+            );
+        }
+
+        $includeFinance = (bool) $user->can('dashboard.view_finance');
+        $canViewServices = (bool) $user->can('services.view');
 
         $summary = $this->dashboardService->getSummary($period, $includeFinance);
+        if (! $canViewServices) {
+            $summary['stats']['active_services'] = 0;
+            $summary['stats']['service_in'] = 0;
+            $summary['stats']['service_done'] = 0;
+            $summary['chart_data']['services'] = [];
+        }
 
         return $this->successResponse($summary, 'Data dashboard berhasil dimuat.');
     }
@@ -58,7 +75,9 @@ class DashboardController extends Controller
         $incomeToday = Transaction::where('type', TransactionType::INCOME)->whereDate('transaction_date', $today)->sum('amount');
         $expenseToday = Transaction::where('type', TransactionType::EXPENSE)->whereDate('transaction_date', $today)->sum('amount');
         $activeServices = ServiceOrder::whereNotIn('status', ['completed', 'cancelled', 'returned', 'taken'])->count();
-        $lowStock = SparePart::where('stock', '<=', 5)->get(['name', 'stock']);
+        $lowStock = SparePart::where('is_always_indent', false)
+            ->where('stock', '<=', 5)
+            ->get(['name', 'stock']);
 
         $lowStockText = $lowStock->isEmpty()
             ? 'Aman'
@@ -86,4 +105,3 @@ class DashboardController extends Controller
         }
     }
 }
-

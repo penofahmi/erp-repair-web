@@ -21,10 +21,10 @@ export function formatIndonesianPhone(val: string): string {
     else if (digits.startsWith('8') && digits.length >= 1) digits = '62' + digits;
 
     let formatted = '+';
-    if (digits.length > 0) formatted += digits.substring(0, 2); 
-    if (digits.length > 2) formatted += ' ' + digits.substring(2, 5); 
-    if (digits.length > 5) formatted += '-' + digits.substring(5, 9); 
-    if (digits.length > 9) formatted += '-' + digits.substring(9, 14); 
+    if (digits.length > 0) formatted += digits.substring(0, 2);
+    if (digits.length > 2) formatted += ' ' + digits.substring(2, 5);
+    if (digits.length > 5) formatted += '-' + digits.substring(5, 9);
+    if (digits.length > 9) formatted += '-' + digits.substring(9);
 
     return formatted;
 }

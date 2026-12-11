@@ -50,6 +50,7 @@ export interface ServiceListItem {
         dp: string | number | null;
         remaining: number;
         refund?: string | number | null;
+        is_paid?: boolean;
     };
     technician_id?: number | null;
     technician_name?: string | null;

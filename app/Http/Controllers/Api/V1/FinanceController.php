@@ -36,10 +36,14 @@ class FinanceController extends Controller
         }
 
         if ($date = $request->query('date')) {
-            $query->whereDate('transaction_date', Carbon::parse($date));
+            try {
+                $query->whereDate('transaction_date', Carbon::parse((string) $date));
+            } catch (\Throwable) {
+                return $this->errorResponse('Format parameter tanggal tidak valid.', 422, ['date' => ['Format tanggal tidak valid.']], 'VALIDATION_ERROR');
+            }
         }
 
-        $transactions = $query->paginate($perPage);
+        $transactions = $query->latest('id')->paginate($perPage);
         $today = Carbon::today();
 
         $incomeToday = (float) Transaction::incomes()->whereDate('transaction_date', $today)->sum('amount');
@@ -63,23 +67,26 @@ class FinanceController extends Controller
      */
     public function profitLoss(Request $request): JsonResponse
     {
-        $year = (int) $request->query('year', Carbon::now()->year);
+        $rawYear = (int) $request->query('year', Carbon::now()->year);
+        $year = ($rawYear >= 2000 && $rawYear <= 2100) ? $rawYear : (int) Carbon::now()->year;
+        $isSqlite = DB::getDriverName() === 'sqlite';
+        $monthExpr = $isSqlite ? "CAST(strftime('%m', transaction_date) AS INTEGER)" : 'MONTH(transaction_date)';
 
         $reports = Transaction::select(
-            DB::raw('MONTH(transaction_date) as month'),
+            DB::raw("{$monthExpr} as month"),
             DB::raw("SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END) as income"),
             DB::raw("SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END) as expense")
         )
             ->whereYear('transaction_date', $year)
-            ->groupBy(DB::raw('MONTH(transaction_date)'))
+            ->groupBy(DB::raw($monthExpr))
             ->orderBy('month', 'asc')
             ->get()
-            ->map(function ($item) {
+            ->map(function ($item) use ($year) {
                 $income = (float) $item->income;
                 $expense = (float) $item->expense;
 
                 return [
-                    'month' => Carbon::create()->month((int) $item->month)->translatedFormat('F'),
+                    'month' => Carbon::create($year, (int) $item->month, 1)->translatedFormat('F'),
                     'month_number' => (int) $item->month,
                     'income' => $income,
                     'expense' => $expense,
@@ -97,4 +104,3 @@ class FinanceController extends Controller
         ], "Laporan laba rugi tahun {$year} berhasil dimuat.");
     }
 }
-

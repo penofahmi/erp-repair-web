@@ -93,9 +93,10 @@ class AiCopilotController extends Controller
         ]);
 
         $user = $request->user();
-        $isAdmin = (bool) $user?->hasRole('administrator');
-        $canViewFinance = $isAdmin || (bool) $user?->hasRole('pegawai');
-        $roleLabel = $isAdmin ? 'Administrator' : ($canViewFinance ? 'Pegawai / Kasir' : 'Teknisi');
+        $canViewCostPrice = (bool) $user?->can('inventory.view_cost_price');
+        $canViewFinance = (bool) ($user?->can('dashboard.view_finance') || $user?->can('finance.cashflow.view'));
+        $primaryRole = $user?->getRoleNames()->first() ?: 'Staf';
+        $roleLabel = ucwords(str_replace('_', ' ', (string) $primaryRole));
 
         try {
             $agent = new AdminAssistant(
@@ -103,7 +104,7 @@ class AiCopilotController extends Controller
                 staffName: $user?->name ?? 'Staf',
                 roleLabel: $roleLabel,
                 canViewFinance: $canViewFinance,
-                isAdmin: $isAdmin,
+                isAdmin: $canViewCostPrice,
             );
 
             $reply = trim((string) $agent->prompt($validated['message']));

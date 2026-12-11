@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Settings;
 
 use App\Http\Controllers\Controller;
 use App\Models\StoreSetting;
+use App\Support\ActivityLogger;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -37,18 +38,18 @@ class StoreSettingController extends Controller
             'hero_description' => ['nullable', 'string'],
             'address' => ['nullable', 'string', 'max:255'],
             'phone' => ['nullable', 'string', 'max:255'],
-            'whatsapp_url' => ['nullable', 'string', 'max:255'],
-            'facebook_url' => ['nullable', 'string', 'max:255'],
-            'instagram_url' => ['nullable', 'string', 'max:255'],
-            'tiktok_url' => ['nullable', 'string', 'max:255'],
-            'youtube_url' => ['nullable', 'string', 'max:255'],
+            'whatsapp_url' => ['nullable', 'string', 'url:http,https', 'max:255'],
+            'facebook_url' => ['nullable', 'string', 'url:http,https', 'max:255'],
+            'instagram_url' => ['nullable', 'string', 'url:http,https', 'max:255'],
+            'tiktok_url' => ['nullable', 'string', 'url:http,https', 'max:255'],
+            'youtube_url' => ['nullable', 'string', 'url:http,https', 'max:255'],
             'open_hours' => ['nullable', 'string', 'max:255'],
-            'map_embed_url' => ['nullable', 'string'],
-            'services' => ['nullable', 'array'],
-            'features' => ['nullable', 'array'],
-            'existing_slider_images' => ['nullable', 'array'],
+            'map_embed_url' => ['nullable', 'string', 'url:http,https', 'max:1000'],
+            'services' => ['nullable', 'array', 'max:20'],
+            'features' => ['nullable', 'array', 'max:20'],
+            'existing_slider_images' => ['nullable', 'array', 'max:10'],
             'existing_slider_images.*' => ['string'],
-            'logo' => ['nullable', 'image', 'mimes:jpeg,png,jpg,webp,svg', 'max:2048'],
+            'logo' => ['nullable', 'image:allow_svg', 'mimes:jpeg,png,jpg,webp,svg', 'max:2048'],
             'remove_logo' => ['nullable'],
             'new_slider_images' => ['nullable', 'array', 'max:10'],
             'new_slider_images.*' => ['image', 'mimes:jpeg,png,jpg,webp', 'max:4096'],
@@ -58,7 +59,7 @@ class StoreSettingController extends Controller
         $oldSliders = is_array($store->slider_images) ? $store->slider_images : [];
         $keptSliders = array_values(array_filter(
             (array) $request->input('existing_slider_images', []),
-            fn ($item) => is_string($item) && $item !== ''
+            fn ($item) => is_string($item) && $item !== '' && in_array($item, $oldSliders, true)
         ));
 
         $removedSliders = array_diff($oldSliders, $keptSliders);
@@ -75,7 +76,7 @@ class StoreSettingController extends Controller
                 $keptSliders[] = '/storage/'.$path;
             }
         }
-        $validated['slider_images'] = $keptSliders;
+        $validated['slider_images'] = array_slice($keptSliders, 0, 10);
 
         // 2. Kelola Logo Toko (ganti / hapus)
         $removeLogo = filter_var($request->input('remove_logo', false), FILTER_VALIDATE_BOOLEAN);
@@ -83,23 +84,40 @@ class StoreSettingController extends Controller
         if ($request->hasFile('logo')) {
             if ($store->logo_path) {
                 $oldPath = ltrim(str_replace('/storage/', '', $store->logo_path), '/');
-                Storage::disk('public')->delete($oldPath);
+                if (str_starts_with($oldPath, 'landing/')) {
+                    Storage::disk('public')->delete($oldPath);
+                }
             }
             $logoPath = $request->file('logo')->store('landing', 'public');
             $validated['logo_path'] = '/storage/'.$logoPath;
         } elseif ($removeLogo && $store->logo_path) {
             $oldPath = ltrim(str_replace('/storage/', '', $store->logo_path), '/');
-            Storage::disk('public')->delete($oldPath);
+            if (str_starts_with($oldPath, 'landing/')) {
+                Storage::disk('public')->delete($oldPath);
+            }
             $validated['logo_path'] = null;
         }
 
         unset($validated['existing_slider_images'], $validated['new_slider_images'], $validated['logo'], $validated['remove_logo']);
+
+        if ($request->boolean('_sync_sections')) {
+            $validated['services'] = $validated['services'] ?? [];
+            $validated['features'] = $validated['features'] ?? [];
+        }
 
         $store->update($validated);
 
         Cache::forget('store_name');
         Cache::forget('store_branding');
         Cache::forget('ai_store_identity');
+
+        ActivityLogger::record(
+            'settings',
+            'update_store',
+            "Memperbarui pengaturan toko ({$store->store_name})",
+            $store,
+            ['store_name' => $store->store_name],
+        );
 
         Inertia::flash('toast', [
             'type' => 'success',

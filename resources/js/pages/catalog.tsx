@@ -253,8 +253,15 @@ export default function CatalogPage({ products, brands = [], filters, store }: a
                                     key={idx}
                                     type="button"
                                     onClick={() => {
+                                        let targetUrl = link.url;
+                                        try {
+                                            const parsed = new URL(link.url, window.location.origin);
+                                            targetUrl = `${parsed.pathname}${parsed.search}`;
+                                        } catch {
+                                            // keep original url
+                                        }
                                         router.get(
-                                            link.url,
+                                            targetUrl,
                                             {},
                                             { preserveScroll: true, preserveState: true },
                                         );

@@ -2,8 +2,11 @@
 
 namespace App\Jobs;
 
+use App\Events\ChatRequiresHuman;
 use App\Models\ChatLog;
 use App\Models\ServiceOrder;
+use App\Models\User;
+use App\Notifications\RequiresHumanAttention;
 use App\Services\Ai\ChatbotPipeline;
 use App\Services\Ai\IntentHandler;
 use App\Services\WaGateway;
@@ -14,12 +17,13 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Notification;
 
 class ProcessInboundWaMessage implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    public $timeout = 120;
+    public $timeout = 80;
 
     public $tries = 1;
 
@@ -30,11 +34,29 @@ class ProcessInboundWaMessage implements ShouldQueue
     ) {}
 
     /**
+     * @return array<int, string>
+     */
+    private function phoneVariants(): array
+    {
+        $digits = preg_replace('/\D+/', '', $this->rawPhone) ?? '';
+        $variants = [$this->rawPhone];
+        if (str_starts_with($digits, '62')) {
+            $variants[] = $digits;
+            $variants[] = '0'.substr($digits, 2);
+        } elseif (str_starts_with($digits, '0')) {
+            $variants[] = $digits;
+            $variants[] = '62'.substr($digits, 1);
+        }
+
+        return array_values(array_unique(array_filter($variants)));
+    }
+
+    /**
      * @param  array<int, int>  $excludeIds
      */
     private function getChatHistory(array $excludeIds = []): array
     {
-        $query = ChatLog::where('phone', $this->rawPhone)
+        $query = ChatLog::whereIn('phone', $this->phoneVariants())
             ->where('id', '<', $this->chatLog->id);
 
         if (! empty($excludeIds)) {
@@ -111,8 +133,10 @@ class ProcessInboundWaMessage implements ShouldQueue
         // CEK JEDA AI (MUTE) JIKA ADMIN SEDANG AKTIF INTERVENSI
         // ==========================================
 
+        $phoneVariants = $this->phoneVariants();
+
         // 1. Cek apakah ada permintaan Handoff yang belum dibalas Admin
-        $latestHandoffRequest = ChatLog::where('phone', $this->rawPhone)
+        $latestHandoffRequest = ChatLog::whereIn('phone', $phoneVariants)
             ->where('direction', 'inbound')
             ->where('handling_status', 'handoff_triggered')
             ->where('created_at', '>=', now()->subMinutes(15))
@@ -120,7 +144,7 @@ class ProcessInboundWaMessage implements ShouldQueue
             ->first();
 
         if ($latestHandoffRequest) {
-            $adminRepliedSinceHandoff = ChatLog::where('phone', $this->rawPhone)
+            $adminRepliedSinceHandoff = ChatLog::whereIn('phone', $phoneVariants)
                 ->where('direction', 'outbound')
                 ->whereNotIn('sender_name', ['System', 'AI Customer Servis'])
                 ->where('created_at', '>=', $latestHandoffRequest->created_at)
@@ -139,7 +163,7 @@ class ProcessInboundWaMessage implements ShouldQueue
         }
 
         // 2. Cari pesan outbound terakhir yang dikirim oleh Admin dalam 15 menit terakhir
-        $recentAdminReply = ChatLog::where('phone', $this->rawPhone)
+        $recentAdminReply = ChatLog::whereIn('phone', $phoneVariants)
             ->where('direction', 'outbound')
             ->whereNotIn('sender_name', ['System', 'AI Customer Servis'])
             ->where('created_at', '>=', now()->subMinutes(15))
@@ -169,6 +193,15 @@ class ProcessInboundWaMessage implements ShouldQueue
 
         if ($combinedMessage === '') {
             $combinedMessage = (string) $this->chatLog->message;
+        }
+
+        // Klaim pesan utama secara atomik agar job susulan tidak memproses ulang pesan yang sedang berjalan di LLM
+        $claimed = ChatLog::whereKey($this->chatLog->id)
+            ->where('handling_status', 'analyzing')
+            ->update(['handling_status' => 'processing']);
+
+        if ($claimed === 0) {
+            return;
         }
 
         if (! empty($earlierBurstIds)) {
@@ -227,9 +260,30 @@ class ProcessInboundWaMessage implements ShouldQueue
             'llm_raw_response' => ['error' => 'Sistem AI (Groq) kehabisan waktu atau gagal memproses.'],
         ]);
 
-        // Beritahu Admin
-        $admins = \App\Models\User::all();
-        \Illuminate\Support\Facades\Notification::send($admins, new \App\Notifications\RequiresHumanAttention($this->chatLog));
-        event(new \App\Events\ChatRequiresHuman($this->chatLog));
+        // Kirim pesan fallback ke pelanggan agar tidak menggantung dalam diam
+        try {
+            $fallbackMsg = "Maaf Kak, pesan Anda sedang kami teruskan langsung ke Admin toko kami. Mohon tunggu sebentar ya. 🙏\n\n".WaGateway::SIGNATURE_SYSTEM;
+            WaGateway::sendMessage($this->rawPhone, $fallbackMsg, $this->serviceOrder?->id, 'human_handoff_trigger', 'System');
+        } catch (\Throwable $waErr) {
+            Log::warning('Gagal mengirim pesan fallback WA pada failed(): '.$waErr->getMessage());
+        }
+
+        // Beritahu Admin/petugas aktif yang berwenang membalas chat (aman jika Reverb offline)
+        try {
+            $admins = User::where('is_active', true)
+                ->where(function ($q) {
+                    $q->whereHas('roles', fn ($qr) => $qr->where('name', 'administrator'))
+                        ->orWhereHas('roles.permissions', fn ($qp) => $qp->where('name', 'chat.manage'))
+                        ->orWhereHas('permissions', fn ($qp) => $qp->where('name', 'chat.manage'));
+                })
+                ->get();
+
+            if ($admins->isNotEmpty()) {
+                Notification::send($admins, new RequiresHumanAttention($this->chatLog));
+            }
+            event(new ChatRequiresHuman($this->chatLog));
+        } catch (\Throwable $notifyErr) {
+            Log::warning('Gagal broadcast notifikasi human handoff pada failed(): '.$notifyErr->getMessage());
+        }
     }
 }

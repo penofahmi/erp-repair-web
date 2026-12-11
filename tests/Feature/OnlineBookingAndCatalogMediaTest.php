@@ -17,7 +17,7 @@ use Spatie\Permission\Models\Role;
 uses(RefreshDatabase::class);
 
 beforeEach(function () {
-    foreach (['administrator', 'pegawai', 'teknisi'] as $roleName) {
+    foreach (['administrator', 'kasir', 'teknisi'] as $roleName) {
         Role::firstOrCreate(['name' => $roleName]);
     }
 });
@@ -173,4 +173,3 @@ test('halaman publik beranda, katalog, dan detail unit dapat diakses dan booking
     expect($tx)->not->toBeNull()
         ->and((float) $tx->amount)->toBe(14800000.0);
 });
-

@@ -12,7 +12,7 @@ use Spatie\Permission\Models\Role;
 uses(RefreshDatabase::class);
 
 beforeEach(function () {
-    foreach (['administrator', 'pegawai', 'teknisi'] as $roleName) {
+    foreach (['administrator', 'kasir', 'teknisi'] as $roleName) {
         Role::firstOrCreate(['name' => $roleName]);
     }
 });
@@ -47,7 +47,7 @@ test('teknisi hanya bisa mengakses modul servis, kanban, garansi, dan baca inven
 });
 
 test('pegawai (kasir) bisa akses POS dan Arus Kas namun ditolak pada modul khusus administrator', function () {
-    $pegawai = makeRoleUser('pegawai');
+    $pegawai = makeRoleUser('kasir');
 
     $laptop = Product::create([
         'slug' => 'laptop-rbac-test',
@@ -108,4 +108,3 @@ test('administrator dapat memperbarui pengaturan toko, upload logo, dan menghapu
     expect($store->fresh()->logo_path)->toBeNull();
     Storage::disk('public')->assertMissing($storedLogoRel);
 });
-

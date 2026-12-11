@@ -15,6 +15,11 @@ use Stringable;
  */
 class CheckServiceStatus implements Tool
 {
+    public function __construct(
+        protected ?string $verifiedPhone = null,
+        protected bool $isPublicChannel = false,
+    ) {}
+
     public function description(): Stringable|string
     {
         return 'Gunakan alat ini jika pelanggan menyebutkan Nomor Nota Servis (contoh: SRV-20261205-001) untuk mengetahui status perbaikan, rincian biaya/DP/sisa bayar, catatan teknisi, dan status garansinya.';
@@ -28,12 +33,30 @@ class CheckServiceStatus implements Tool
             return 'DATA SISTEM: Nomor nota kosong. Minta pelanggan mengetikkan nomor nota servisnya (contoh: SRV-YYYYMMDD-001).';
         }
 
-        $order = ServiceOrder::with(['device', 'warranty'])
+        $order = ServiceOrder::with([
+            'customer' => fn ($q) => $q->withTrashed(),
+            'device' => fn ($q) => $q->withTrashed(),
+            'warranty',
+        ])
             ->where('order_number', $orderNumber)
             ->first();
 
         if (! $order) {
             return "DATA SISTEM: Nota '{$orderNumber}' tidak ditemukan di database. Minta pelanggan mengecek kembali penulisan nomor notanya atau tunggu konfirmasi Admin.";
+        }
+
+        $ownerDigits = $this->normalizePhoneDigits($order->customer?->phone);
+
+        if ($this->verifiedPhone !== null) {
+            $callerDigits = $this->normalizePhoneDigits($this->verifiedPhone);
+            if ($ownerDigits === '' || $callerDigits !== $ownerDigits) {
+                return 'DATA SISTEM: Demi keamanan privasi pelanggan, nota servis tersebut tidak terdaftar pada nomor WhatsApp ini. Arahkan pelanggan menghubungi melalui nomor WA yang didaftarkan pada nota atau konfirmasi langsung ke Admin.';
+            }
+        } elseif ($this->isPublicChannel) {
+            $phoneLast4 = preg_replace('/\D+/', '', (string) ($request['phone_last4'] ?? '')) ?? '';
+            if (strlen($phoneLast4) !== 4 || $ownerDigits === '' || ! str_ends_with($ownerDigits, $phoneLast4)) {
+                return 'DATA SISTEM: Demi menjaga privasi pelanggan, minta pelanggan menyebutkan 4 digit terakhir nomor WhatsApp yang terdaftar pada nota tersebut sebelum menampilkan status & biaya.';
+            }
         }
 
         $statusVal = $order->status->value;
@@ -84,7 +107,9 @@ class CheckServiceStatus implements Tool
             ? 'Unit sedang berada di toko'
             : 'Unit sedang dibawa pulang oleh pelanggan';
 
-        $notes = $order->technician_notes ? "\nCatatan Teknisi: {$order->technician_notes}" : '';
+        $notes = (! $this->isPublicChannel && $order->technician_notes)
+            ? "\nCatatan Teknisi: {$order->technician_notes}"
+            : '';
 
         return "DATA RESMI DATABASE (Jawab hanya berdasarkan fakta ini):\n"
             ."Nomor Nota: {$order->order_number}\n"
@@ -102,6 +127,21 @@ class CheckServiceStatus implements Tool
             'order_number' => $schema->string()
                 ->description('Nomor nota servis yang disebutkan pelanggan (format: SRV-YYYYMMDD-XXX).')
                 ->required(),
+            'phone_last4' => $schema->string()
+                ->description('4 digit terakhir nomor WhatsApp terdaftar milik pelanggan untuk verifikasi privasi (wajib pada chat web publik).'),
         ];
+    }
+
+    protected function normalizePhoneDigits(?string $phone): string
+    {
+        $digits = preg_replace('/\D+/', '', (string) $phone) ?? '';
+        if (str_starts_with($digits, '0')) {
+            return '62'.substr($digits, 1);
+        }
+        if (str_starts_with($digits, '8')) {
+            return '62'.$digits;
+        }
+
+        return $digits;
     }
 }

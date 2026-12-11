@@ -12,6 +12,7 @@ class StoreSetting extends Model
         'slider_images' => 'array',
         'services' => 'array',
         'features' => 'array',
+        'currency_decimals' => 'integer',
     ];
 
     /**
@@ -39,6 +40,7 @@ class StoreSetting extends Model
                 'jpg', 'jpeg' => 'image/jpeg',
                 'gif' => 'image/gif',
                 'webp' => 'image/webp',
+                'svg' => 'image/svg+xml',
                 default => null,
             };
             if (! $mime) {

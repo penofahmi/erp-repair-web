@@ -1,27 +1,42 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import { Star, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { router } from '@inertiajs/react';
+import InputError from '@/components/ui/input-error';
+import { useForm } from '@inertiajs/react';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
+import { toast } from 'sonner';
 
 const fadeUp = {
     initial: { opacity: 0, y: 40 },
-    animate: { opacity: 1, y: 0, transition: { duration: 0.8, ease: [0.16, 1, 0.3, 1] } }
+    animate: { opacity: 1, y: 0, transition: { duration: 0.8, ease: [0.16, 1, 0.3, 1] as const } }
 };
 
 export function TestimonialSection({ testimonials }: { testimonials: any[] }) {
     const [isTestiModalOpen, setIsTestiModalOpen] = useState(false);
-    const [testiForm, setTestiForm] = useState({ name: '', role: '', text: '', rating: 5 });
-    
+    const { data: testiForm, setData, post, processing, errors, reset, clearErrors } = useForm({
+        name: '',
+        role: '',
+        text: '',
+        rating: 5,
+    });
+
     const submitTestimonial = (e: React.FormEvent) => {
         e.preventDefault();
-        router.post('/testimonials', testiForm, {
+        if (processing) return;
+        post('/testimonials', {
             preserveScroll: true,
             onSuccess: () => {
                 setIsTestiModalOpen(false);
-                setTestiForm({ name: '', role: '', text: '', rating: 5 });
-            }
+                reset();
+                clearErrors();
+            },
+            onError: (errs) => {
+                const firstErr = Object.values(errs)[0];
+                if (firstErr) {
+                    toast.error(String(firstErr));
+                }
+            },
         });
     };
 
@@ -108,28 +123,32 @@ export function TestimonialSection({ testimonials }: { testimonials: any[] }) {
                                     <form onSubmit={submitTestimonial} className="space-y-5">
                                         <div>
                                             <label className="block text-sm font-medium mb-2 text-zinc-300">Nama Lengkap</label>
-                                            <input required type="text" className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary transition-colors" placeholder="Masukkan nama..." value={testiForm.name} onChange={e => setTestiForm({...testiForm, name: e.target.value})} />
+                                            <input required type="text" className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary transition-colors" placeholder="Masukkan nama..." value={testiForm.name} onChange={e => setData('name', e.target.value)} />
+                                            <InputError message={errors.name} className="mt-1" />
                                         </div>
                                         <div>
                                             <label className="block text-sm font-medium mb-2 text-zinc-300">Pekerjaan / Instansi (Opsional)</label>
-                                            <input type="text" className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary transition-colors" placeholder="Contoh: Mahasiswa UNTAN" value={testiForm.role} onChange={e => setTestiForm({...testiForm, role: e.target.value})} />
+                                            <input type="text" className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary transition-colors" placeholder="Contoh: Mahasiswa UNTAN" value={testiForm.role} onChange={e => setData('role', e.target.value)} />
+                                            <InputError message={errors.role} className="mt-1" />
                                         </div>
                                         <div>
                                             <label className="block text-sm font-medium mb-2 text-zinc-300">Penilaian</label>
                                             <div className="flex gap-2 text-primary cursor-pointer">
                                                 {[1, 2, 3, 4, 5].map(star => (
-                                                    <motion.div whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} key={star} onClick={() => setTestiForm({...testiForm, rating: star})}>
+                                                    <motion.div whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} key={star} onClick={() => setData('rating', star)}>
                                                         <Star className={`h-8 w-8 ${star <= testiForm.rating ? 'fill-current' : 'text-white/15'}`} />
                                                     </motion.div>
                                                 ))}
                                             </div>
+                                            <InputError message={errors.rating} className="mt-1" />
                                         </div>
                                         <div>
                                             <label className="block text-sm font-medium mb-2 text-zinc-300">Ulasan</label>
-                                            <textarea required rows={4} className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary transition-colors resize-none" placeholder="Ceritakan pengalaman Anda..." value={testiForm.text} onChange={e => setTestiForm({...testiForm, text: e.target.value})}></textarea>
+                                            <textarea required rows={4} className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary transition-colors resize-none" placeholder="Ceritakan pengalaman Anda..." value={testiForm.text} onChange={e => setData('text', e.target.value)}></textarea>
+                                            <InputError message={errors.text} className="mt-1" />
                                         </div>
-                                        <Button type="submit" size="lg" className="w-full h-12 rounded-xl bg-primary text-primary-foreground font-bold hover:bg-primary/90 text-base shadow-[0_0_20px_-5px_rgba(var(--primary),0.4)]">
-                                            Kirim Ulasan
+                                        <Button type="submit" size="lg" disabled={processing} className="w-full h-12 rounded-xl bg-primary text-primary-foreground font-bold hover:bg-primary/90 text-base shadow-[0_0_20px_-5px_rgba(var(--primary),0.4)]">
+                                            {processing ? 'Mengirim...' : 'Kirim Ulasan'}
                                         </Button>
                                     </form>
                                 </motion.div>

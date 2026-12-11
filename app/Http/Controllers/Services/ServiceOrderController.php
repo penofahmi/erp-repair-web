@@ -6,33 +6,28 @@ use App\Enums\ServiceStatus;
 use App\Enums\TransactionCategory;
 use App\Enums\TransactionType;
 use App\Events\ServiceOrderBroadcast;
-use App\Events\ServiceOrderCreated;
+use App\Exports\ServiceOrderExport;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\StoreServiceOrderRequest;
 use App\Http\Requests\UpdateServiceOrderRequest;
-use App\Jobs\SendFinalReceiptPdf;
-use App\Jobs\SendWaNotification;
+use App\Imports\ServiceOrderImport;
 use App\Models\Customer;
-use App\Models\Device;
 use App\Models\ServiceOrder;
 use App\Models\SparePart;
-use App\Models\Transaction;
 use App\Models\User;
-use App\Models\Warranty;
 use App\Services\ServiceOrderService;
 use App\Services\WaGateway;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
-use App\Imports\ServiceOrderImport;
-use App\Exports\ServiceOrderExport;
-use Maatwebsite\Excel\Facades\Excel;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
+use Maatwebsite\Excel\Facades\Excel;
 
 /**
  * [THESIS: SERVICE MANAGEMENT INFORMATION SYSTEM]
@@ -60,7 +55,7 @@ class ServiceOrderController extends Controller
             'customer' => fn ($q) => $q->withTrashed(),
             'device' => fn ($q) => $q->withTrashed(),
             'technician:id,name',
-            'spareParts',
+            'spareParts' => fn ($q) => $q->withTrashed(),
             'transactions',
         ]);
 
@@ -205,12 +200,9 @@ class ServiceOrderController extends Controller
             ],
         ];
 
-        $technicians = User::role(['teknisi', 'administrator'])
-            ->where('is_active', true)
-            ->orderBy('name')
-            ->get(['id', 'name']);
+        $technicians = $this->getAssignableTechnicians();
 
-        return Inertia::render('services/list', [
+        return Inertia::render('services/index', [
             'serviceOrders' => $services,
             'summary' => $summary,
             'technicians' => $technicians,
@@ -235,14 +227,14 @@ class ServiceOrderController extends Controller
             return response()->streamDownload(function () {
                 $file = fopen('php://output', 'w');
                 fputcsv($file, [
-                    'Customer Name', 'Customer Phone', 'Device Brand', 'Device Model', 
-                    'Complaint', 'Status', 'Estimated Cost', 'Down Payment', 
-                    'Final Cost', 'Technician Notes', 'Created At'
+                    'Customer Name', 'Customer Phone', 'Device Brand', 'Device Model',
+                    'Complaint', 'Status', 'Estimated Cost', 'Down Payment',
+                    'Final Cost', 'Technician Notes', 'Created At',
                 ]);
                 fputcsv($file, [
-                    'Budi Santoso', '081234567890', 'Asus', 'ROG Zephyrus', 
-                    'Mati total kena air', 'completed', '1500000', '500000', 
-                    '1500000', 'Ganti motherboard', '2023-12-01 14:00:00'
+                    'Budi Santoso', '081234567890', 'Asus', 'ROG Zephyrus',
+                    'Mati total kena air', 'completed', '1500000', '500000',
+                    '1500000', 'Ganti motherboard', '2023-12-01 14:00:00',
                 ]);
                 fclose($file);
             }, 'Template_Import_Servisan.csv');
@@ -268,11 +260,11 @@ class ServiceOrderController extends Controller
                 'message' => 'Data dari Excel berhasil diimpor!',
             ]);
         } catch (\Exception $e) {
-            Log::error('Excel Import Error: ' . $e->getMessage());
+            Log::error('Excel Import Error: '.$e->getMessage());
 
             Inertia::flash('toast', [
                 'type' => 'error',
-                'message' => 'Gagal mengimpor data. Pastikan format file sesuai template. (' . $e->getMessage() . ')',
+                'message' => 'Gagal mengimpor data. Pastikan format file sesuai template. ('.$e->getMessage().')',
             ]);
         }
 
@@ -376,18 +368,17 @@ class ServiceOrderController extends Controller
                     : (string) $serviceOrder->warranty->status,
                 'start_date' => $serviceOrder->warranty->start_date?->translatedFormat('d M Y'),
                 'end_date' => $serviceOrder->warranty->end_date?->translatedFormat('d M Y'),
-                'is_expired' => $serviceOrder->warranty->end_date?->isPast() ?? false,
+                'is_expired' => $serviceOrder->warranty->end_date
+                    ? $serviceOrder->warranty->end_date->copy()->startOfDay()->lt(today())
+                    : false,
                 'claim_count' => (int) ($serviceOrder->warranty->claim_count ?? 0),
                 'void_reason' => $serviceOrder->warranty->notes,
             ] : null,
         ]);
 
-        $technicians = User::role(['teknisi', 'administrator'])
-            ->where('is_active', true)
-            ->orderBy('name')
-            ->get(['id', 'name']);
+        $technicians = $this->getAssignableTechnicians();
 
-        return Inertia::render('services/detail', [
+        return Inertia::render('services/show', [
             'serviceOrder' => $serviceData,
             'technicians' => $technicians,
         ]);
@@ -416,8 +407,8 @@ class ServiceOrderController extends Controller
      */
     public function destroy(ServiceOrder $serviceOrder): RedirectResponse
     {
-        if (! auth()->user()->hasRole('administrator')) {
-            Inertia::flash('toast', ['type' => 'error', 'message' => 'Hanya administrator yang dapat menghapus data servisan.']);
+        if (! auth()->user()->can('services.delete')) {
+            Inertia::flash('toast', ['type' => 'error', 'message' => 'Anda tidak memiliki izin untuk menghapus data servisan.']);
 
             return back();
         }
@@ -438,10 +429,10 @@ class ServiceOrderController extends Controller
 
         $orderNumber = $serviceOrder->order_number;
 
-        event(new ServiceOrderBroadcast($serviceOrder, 'deleted'));
-
         // Pulihkan stok sparepart terpasang, bersihkan kas & garansi, lalu soft-delete
         $this->serviceOrderService->deleteOrder($serviceOrder);
+
+        event(new ServiceOrderBroadcast($serviceOrder, 'deleted'));
 
         Inertia::flash('toast', ['type' => 'info', 'message' => "Servisan {$orderNumber} telah dihapus."]);
 
@@ -532,7 +523,7 @@ class ServiceOrderController extends Controller
      */
     public function printTicketPDF(ServiceOrder $serviceOrder): \Illuminate\Http\Response
     {
-        $pdf = \App\Services\ServiceOrderService::buildReceiptPdf($serviceOrder);
+        $pdf = ServiceOrderService::buildReceiptPdf($serviceOrder);
 
         return $pdf->stream("nota-{$serviceOrder->order_number}.pdf");
     }
@@ -546,7 +537,7 @@ class ServiceOrderController extends Controller
             'customer' => fn ($q) => $q->withTrashed(),
             'device' => fn ($q) => $q->withTrashed(),
             'technician:id,name',
-            'spareParts',
+            'spareParts' => fn ($q) => $q->withTrashed(),
             'transactions',
         ])
             ->whereNotIn('status', [ServiceStatus::TAKEN->value, ServiceStatus::RETURNED->value])
@@ -611,10 +602,7 @@ class ServiceOrderController extends Controller
                 ];
             });
 
-        $technicians = User::role(['teknisi', 'administrator'])
-            ->where('is_active', true)
-            ->orderBy('name')
-            ->get(['id', 'name']);
+        $technicians = $this->getAssignableTechnicians();
 
         return Inertia::render('services/kanban', [
             'services' => $services,
@@ -627,9 +615,22 @@ class ServiceOrderController extends Controller
      */
     public function attachSparepart(Request $request, ServiceOrder $serviceOrder): RedirectResponse
     {
+        if (in_array($serviceOrder->status->value, [
+            ServiceStatus::TAKEN->value,
+            ServiceStatus::RETURNED->value,
+            ServiceStatus::CANCELLED->value,
+        ], true)) {
+            Inertia::flash('toast', [
+                'type' => 'error',
+                'message' => 'Tidak dapat memasang sparepart pada servisan yang sudah diambil, dikembalikan, atau dibatalkan.',
+            ]);
+
+            return back();
+        }
+
         $request->validate([
-            'spare_part_id' => 'required|exists:spare_parts,id',
-            'quantity' => 'required|integer|min:1',
+            'spare_part_id' => ['required', Rule::exists('spare_parts', 'id')->whereNull('deleted_at')],
+            'quantity' => ['required', 'integer', 'min:1'],
         ]);
 
         $result = $this->serviceOrderService->attachSparepart(
@@ -661,6 +662,18 @@ class ServiceOrderController extends Controller
      */
     public function detachSparepart(Request $request, ServiceOrder $serviceOrder, $pivotId): RedirectResponse
     {
+        if (in_array($serviceOrder->status->value, [
+            ServiceStatus::TAKEN->value,
+            ServiceStatus::RETURNED->value,
+        ], true)) {
+            Inertia::flash('toast', [
+                'type' => 'error',
+                'message' => 'Tidak dapat melepas sparepart pada servisan yang sudah diserahterimakan.',
+            ]);
+
+            return back();
+        }
+
         $sparePart = $this->serviceOrderService->detachSparepart($serviceOrder, (int) $pivotId);
 
         Inertia::flash('toast', [
@@ -669,5 +682,23 @@ class ServiceOrderController extends Controller
         ]);
 
         return back();
+    }
+
+    /**
+     * Daftar staf aktif yang berhak menangani/ditugaskan pada servisan
+     * (mendukung role bawaan maupun role kustom yang memiliki izin `services.process`).
+     *
+     * @return Collection<int, User>
+     */
+    protected function getAssignableTechnicians()
+    {
+        return User::where('is_active', true)
+            ->where(function ($q) {
+                $q->whereHas('roles', fn ($qr) => $qr->whereIn('name', ['administrator', 'teknisi']))
+                    ->orWhereHas('roles.permissions', fn ($qp) => $qp->where('name', 'services.process'))
+                    ->orWhereHas('permissions', fn ($qp) => $qp->where('name', 'services.process'));
+            })
+            ->orderBy('name')
+            ->get(['id', 'name']);
     }
 }

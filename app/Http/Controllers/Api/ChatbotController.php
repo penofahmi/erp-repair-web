@@ -16,16 +16,18 @@ class ChatbotController extends Controller
      */
     public function ask(Request $request): JsonResponse
     {
-        $request->validate([
+        $validated = $request->validate([
             'message' => ['required', 'string', 'max:500'],
             'history' => ['nullable', 'array', 'max:10'],
+            'history.*.role' => ['required', 'string', 'in:user,assistant'],
+            'history.*.content' => ['required', 'string', 'max:500'],
         ]);
 
-        $message = $request->input('message');
-        $history = $request->input('history', []);
+        $message = $validated['message'];
+        $history = $validated['history'] ?? [];
 
         try {
-            $agent = new CustomerService($history);
+            $agent = new CustomerService($history, '', null, true);
             $response = $agent->prompt($message);
 
             return response()->json([

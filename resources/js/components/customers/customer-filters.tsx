@@ -64,7 +64,7 @@ export function CustomerFilters({ filters }: CustomerFiltersProps) {
             <div className="relative w-full sm:w-80">
                 <Search className="absolute top-2.5 left-3 h-4 w-4 text-muted-foreground" />
                 <Input
-                    placeholder="Cari nama, no. HP (08/62), atau alamat..."
+                    placeholder="Cari nama, nomor HP, atau alamat..."
                     className="bg-background pl-9"
                     value={search}
                     onChange={(e) => {
@@ -80,7 +80,7 @@ export function CustomerFilters({ filters }: CustomerFiltersProps) {
                 </SelectTrigger>
                 <SelectContent>
                     <SelectItem value="all">Semua Segmen</SelectItem>
-                    <SelectItem value="loyal">Pelanggan Loyal (≥2x Servis)</SelectItem>
+                    <SelectItem value="loyal">Pelanggan Loyal</SelectItem>
                     <SelectItem value="has_service">Pernah Servis</SelectItem>
                     <SelectItem value="no_service">Belum Pernah Servis</SelectItem>
                     <SelectItem value="has_pos">Pernah Belanja POS</SelectItem>

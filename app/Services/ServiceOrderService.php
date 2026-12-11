@@ -20,6 +20,7 @@ use App\Models\User;
 use App\Models\Warranty;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -58,6 +59,28 @@ class ServiceOrderService
      */
     public static function getRefundableAmountForWarranty(Warranty $warranty): float
     {
+        if ($warranty->status === WarrantyStatus::VOID) {
+            return 0.0;
+        }
+
+        if (! $warranty->service_order_id && $warranty->pos_transaction_id) {
+            $posTx = $warranty->relationLoaded('posTransaction')
+                ? $warranty->posTransaction
+                : $warranty->posTransaction()->first();
+
+            if (! $posTx) {
+                return 0.0;
+            }
+
+            $paidTotal = (float) ($posTx->final_amount ?? 0);
+            $alreadyRefunded = (float) Transaction::where('pos_transaction_id', $posTx->id)
+                ->where('type', TransactionType::EXPENSE)
+                ->where('category', TransactionCategory::REFUND)
+                ->sum('amount');
+
+            return max(0.0, $paidTotal - $alreadyRefunded);
+        }
+
         $originOrder = $warranty->relationLoaded('serviceOrder')
             ? $warranty->serviceOrder
             : $warranty->serviceOrder()->withTrashed()->with('transactions')->first();
@@ -85,7 +108,17 @@ class ServiceOrderService
             ->where('category', TransactionCategory::REFUND)
             ->sum('amount');
 
-        return max(0.0, $paidTotal - $alreadyRefunded);
+        // Hitung juga refund garansi yang pernah dicatat pada tiket klaim terpisah (Skenario B)
+        $claimTicketRefunds = (float) Transaction::where('type', TransactionType::EXPENSE)
+            ->where('category', TransactionCategory::REFUND)
+            ->where(function ($q) use ($originOrder) {
+                $q->whereNull('service_order_id')
+                    ->orWhere('service_order_id', '!=', $originOrder->id);
+            })
+            ->where('notes', 'like', "%{$warranty->warranty_code}%")
+            ->sum('amount');
+
+        return max(0.0, $paidTotal - $alreadyRefunded - $claimTicketRefunds);
     }
 
     /**
@@ -202,9 +235,7 @@ class ServiceOrderService
         });
 
         $sendWa = array_key_exists('send_wa', $data) ? (bool) $data['send_wa'] : true;
-        $appBaseUrl = app()->runningInConsole()
-            ? rtrim((string) config('app.url'), '/')
-            : rtrim(request()->getSchemeAndHttpHost(), '/');
+        $appBaseUrl = rtrim((string) config('app.url'), '/');
 
         ServiceOrderCreated::dispatch($serviceOrder, $sendWa, $appBaseUrl);
         event(new ServiceOrderBroadcast($serviceOrder, 'created'));
@@ -212,7 +243,7 @@ class ServiceOrderService
         return $serviceOrder->fresh([
             'customer' => fn ($q) => $q->withTrashed(),
             'device' => fn ($q) => $q->withTrashed(),
-            'spareParts',
+            'spareParts' => fn ($q) => $q->withTrashed(),
             'transactions',
             'warranty',
         ]);
@@ -229,17 +260,17 @@ class ServiceOrderService
         $postCommitAction = null;
 
         DB::transaction(function () use ($validated, $serviceOrder, $actor, $oldStatus, $newStatus, &$postCommitAction) {
-            $isFullUpdate = ! empty($validated['is_full_update']) && $actor->hasAnyRole(['administrator', 'pegawai']);
+            $isFullUpdate = ! empty($validated['is_full_update']) && $actor->can('services.edit_full');
 
             // A. Update Penuh Data Master (Khusus Admin / Pegawai)
             if ($isFullUpdate) {
                 $normalizedPhone = $this->normalizePhone($validated['phone'] ?? '');
-                $serviceOrder->customer->update([
+                $serviceOrder->customer()->withTrashed()->first()?->update([
                     'name' => $validated['name'],
                     'phone' => $normalizedPhone ?: $validated['phone'],
                 ]);
 
-                $serviceOrder->device->update([
+                $serviceOrder->device()->withTrashed()->first()?->update([
                     'device_type' => $validated['device_type'] ?? 'Laptop',
                     'brand' => $validated['brand'] ?? null,
                     'model' => $validated['model'] ?? null,
@@ -276,7 +307,7 @@ class ServiceOrderService
             } elseif (
                 in_array($newStatus, [ServiceStatus::IN_PROGRESS->value, ServiceStatus::COMPLETED->value], true)
                 && is_null($serviceOrder->technician_id)
-                && $actor->hasRole('teknisi')
+                && ($actor->hasRole('teknisi') || ($actor->can('services.process') && ! $actor->can('sales.pos')))
             ) {
                 // Otomatis catat teknisi hanya jika yang menekan memang akun teknisi
                 $updateData['technician_id'] = $actor->id;
@@ -323,8 +354,9 @@ class ServiceOrderService
                 ? (float) ($validated['final_cost'] ?? $serviceOrder->final_cost ?? 0)
                 : (float) ($validated['final_cost'] ?? $serviceOrder->final_cost ?? $serviceOrder->estimated_cost ?? 0);
             $downPayment = (float) ($validated['down_payment'] ?? $serviceOrder->down_payment ?? 0);
-            $refundAmount = (float) ($validated['refund_amount'] ?? 0);
-            $paymentMethod = $validated['payment_method'] ?? 'cash';
+            $hasRefundInput = array_key_exists('refund_amount', $validated);
+            $refundAmount = $hasRefundInput ? (float) ($validated['refund_amount'] ?? 0) : null;
+            $paymentMethod = ! empty($validated['payment_method']) ? (string) $validated['payment_method'] : null;
 
             $this->syncServiceFinancials(
                 $serviceOrder,
@@ -374,7 +406,7 @@ class ServiceOrderService
                 $warrantyDays = (int) ($validated['warranty_days'] ?? 0);
                 if ($warrantyDays > 0) {
                     $this->upsertWarranty($serviceOrder, $warrantyDays);
-                } elseif ($serviceOrder->warranty) {
+                } elseif ($serviceOrder->warranty && $serviceOrder->warranty->status !== WarrantyStatus::VOID) {
                     $serviceOrder->warranty()->delete();
                 }
             } elseif ($sendWa && $newStatus !== $oldStatus) {
@@ -390,9 +422,7 @@ class ServiceOrderService
         event(new ServiceOrderBroadcast($serviceOrder, 'updated'));
 
         if ($postCommitAction) {
-            $appBaseUrl = app()->runningInConsole()
-                ? rtrim((string) config('app.url'), '/')
-                : rtrim(request()->getSchemeAndHttpHost(), '/');
+            $appBaseUrl = rtrim((string) config('app.url'), '/');
 
             if ($postCommitAction['type'] === 'final_receipt') {
                 SendFinalReceiptPdf::dispatch(
@@ -414,7 +444,7 @@ class ServiceOrderService
             'createdBy:id,name',
             'technician:id,name',
             'handedOverBy:id,name',
-            'spareParts',
+            'spareParts' => fn ($q) => $q->withTrashed(),
             'transactions',
             'warranty',
         ]);
@@ -430,6 +460,15 @@ class ServiceOrderService
         }
 
         if ($serviceOrder->warranty) {
+            $existingStatus = $serviceOrder->warranty->status instanceof WarrantyStatus
+                ? $serviceOrder->warranty->status->value
+                : (string) $serviceOrder->warranty->status;
+
+            // Jangan aktifkan kembali garansi yang sudah di-VOID (misalnya akibat Refund Garansi)
+            if ($existingStatus === WarrantyStatus::VOID->value) {
+                return $serviceOrder->warranty->warranty_code;
+            }
+
             $startDate = $serviceOrder->warranty->start_date ?? now();
             $serviceOrder->warranty()->update([
                 'start_date' => $startDate,
@@ -473,12 +512,14 @@ class ServiceOrderService
         ServiceOrder $serviceOrder,
         float $finalCost,
         float $downPayment,
-        float $refundAmount,
-        string $paymentMethod,
+        ?float $refundAmount,
+        ?string $paymentMethod,
         string $oldStatus,
         string $newStatus,
         int $userId
     ): void {
+        $effectivePaymentMethod = $paymentMethod ?? 'cash';
+
         // 1. SINKRONISASI UANG MUKA (DP) — Jaga metode bayar asli transaksi DP
         $dpTransaction = $serviceOrder->transactions()
             ->where('category', TransactionCategory::DP_SERVICE)
@@ -498,7 +539,7 @@ class ServiceOrderService
                     'type' => TransactionType::INCOME,
                     'category' => TransactionCategory::DP_SERVICE,
                     'amount' => $downPayment,
-                    'payment_method' => $paymentMethod,
+                    'payment_method' => $effectivePaymentMethod,
                     'notes' => 'Uang Muka (DP) Servis Nota: '.$serviceOrder->order_number,
                     'transaction_date' => $serviceOrder->created_at ?? now(),
                 ]);
@@ -521,7 +562,7 @@ class ServiceOrderService
                 if ($finalTransaction) {
                     $finalTransaction->update([
                         'amount' => $remaining,
-                        'payment_method' => $paymentMethod,
+                        'payment_method' => $paymentMethod ?? $finalTransaction->payment_method ?? 'cash',
                         'notes' => 'Pelunasan Servis Nota: '.$serviceOrder->order_number,
                     ]);
                 } else {
@@ -531,7 +572,7 @@ class ServiceOrderService
                         'type' => TransactionType::INCOME,
                         'category' => TransactionCategory::FINAL_SERVICE,
                         'amount' => $remaining,
-                        'payment_method' => $paymentMethod,
+                        'payment_method' => $effectivePaymentMethod,
                         'notes' => 'Pelunasan Servis Nota: '.$serviceOrder->order_number,
                         'transaction_date' => now(),
                     ]);
@@ -541,15 +582,17 @@ class ServiceOrderService
             }
 
             // 2B. Auto-Refund Kelebihan Bayar DP (Kas Keluar) jika DP > Biaya Akhir
+            // Hanya sentuh transaksi refund kelebihan DP — JANGAN hapus transaksi Refund Garansi terpisah
             $refundTransaction = $serviceOrder->transactions()
                 ->where('category', TransactionCategory::REFUND)
+                ->where('notes', 'like', 'Pengembalian Kelebihan Bayar DP%')
                 ->first();
 
             if ($overpayment > 0) {
                 if ($refundTransaction) {
                     $refundTransaction->update([
                         'amount' => $overpayment,
-                        'payment_method' => $paymentMethod,
+                        'payment_method' => $paymentMethod ?? $refundTransaction->payment_method ?? 'cash',
                         'notes' => 'Pengembalian Kelebihan Bayar DP Servis Nota: '.$serviceOrder->order_number,
                     ]);
                 } else {
@@ -559,7 +602,7 @@ class ServiceOrderService
                         'type' => TransactionType::EXPENSE,
                         'category' => TransactionCategory::REFUND,
                         'amount' => $overpayment,
-                        'payment_method' => $paymentMethod,
+                        'payment_method' => $effectivePaymentMethod,
                         'notes' => 'Pengembalian Kelebihan Bayar DP Servis Nota: '.$serviceOrder->order_number,
                         'transaction_date' => now(),
                     ]);
@@ -573,8 +616,8 @@ class ServiceOrderService
                 ->where('category', TransactionCategory::CHECKING_FEE)
                 ->delete();
 
-        // 3. GERBANG KASIR BATAL: STATUS DIKEMBALIKAN KE PELANGGAN (RETURNED)
-        // Catatan SOP Cash-Basis: Status CANCELLED (unit masih di toko) TIDAK mencatat kas akhir.
+            // 3. GERBANG KASIR BATAL: STATUS DIKEMBALIKAN KE PELANGGAN (RETURNED)
+            // Catatan SOP Cash-Basis: Status CANCELLED (unit masih di toko) TIDAK mencatat kas akhir.
         } elseif ($newStatus === ServiceStatus::RETURNED->value) {
             $linkedWarranty = self::extractWarrantyFromComplaint($serviceOrder->complaint);
 
@@ -583,15 +626,17 @@ class ServiceOrderService
                 ->where('category', TransactionCategory::REFUND)
                 ->first();
 
-            if ($refundAmount > 0) {
+            $effectiveRefundAmount = $refundAmount ?? ($refundTransaction ? (float) $refundTransaction->amount : 0.0);
+
+            if ($effectiveRefundAmount > 0) {
                 $refundNote = $linkedWarranty
                     ? "Refund Garansi ({$linkedWarranty->warranty_code} / Tiket {$serviceOrder->order_number})"
                     : 'Pengembalian Dana (Refund) DP Batal Servis Nota: '.$serviceOrder->order_number;
 
                 if ($refundTransaction) {
                     $refundTransaction->update([
-                        'amount' => $refundAmount,
-                        'payment_method' => $paymentMethod,
+                        'amount' => $effectiveRefundAmount,
+                        'payment_method' => $paymentMethod ?? $refundTransaction->payment_method ?? 'cash',
                         'notes' => $refundNote,
                     ]);
                 } else {
@@ -600,8 +645,8 @@ class ServiceOrderService
                         'user_id' => $userId,
                         'type' => TransactionType::EXPENSE,
                         'category' => TransactionCategory::REFUND,
-                        'amount' => $refundAmount,
-                        'payment_method' => $paymentMethod,
+                        'amount' => $effectiveRefundAmount,
+                        'payment_method' => $effectivePaymentMethod,
                         'notes' => $refundNote,
                         'transaction_date' => now(),
                     ]);
@@ -611,10 +656,10 @@ class ServiceOrderService
                 if ($linkedWarranty) {
                     $linkedWarranty->update([
                         'status' => WarrantyStatus::VOID,
-                        'notes' => 'REFUND GARANSI Rp '.number_format($refundAmount, 0, ',', '.')." via tiket klaim {$serviceOrder->order_number}",
+                        'notes' => 'REFUND GARANSI Rp '.number_format($effectiveRefundAmount, 0, ',', '.')." via tiket klaim {$serviceOrder->order_number}",
                     ]);
                 }
-            } elseif ($refundTransaction) {
+            } elseif ($refundTransaction && $refundAmount !== null) {
                 $refundTransaction->delete();
             }
 
@@ -629,7 +674,7 @@ class ServiceOrderService
                 if ($checkingTransaction) {
                     $checkingTransaction->update([
                         'amount' => $netCheckingFee,
-                        'payment_method' => $paymentMethod,
+                        'payment_method' => $paymentMethod ?? $checkingTransaction->payment_method ?? 'cash',
                         'notes' => 'Biaya Pengecekan / Pembatalan Servis Nota: '.$serviceOrder->order_number,
                     ]);
                 } else {
@@ -639,7 +684,7 @@ class ServiceOrderService
                         'type' => TransactionType::INCOME,
                         'category' => TransactionCategory::CHECKING_FEE,
                         'amount' => $netCheckingFee,
-                        'payment_method' => $paymentMethod,
+                        'payment_method' => $effectivePaymentMethod,
                         'notes' => 'Biaya Pengecekan / Pembatalan Servis Nota: '.$serviceOrder->order_number,
                         'transaction_date' => now(),
                     ]);
@@ -652,7 +697,7 @@ class ServiceOrderService
                 ->where('category', TransactionCategory::FINAL_SERVICE)
                 ->delete();
 
-        // 4. STATUS BELUM SERAH TERIMA (TERMASUK CANCELLED & ROLLBACK DARI TAKEN/RETURNED)
+            // 4. STATUS BELUM SERAH TERIMA (TERMASUK CANCELLED & ROLLBACK DARI TAKEN/RETURNED)
         } else {
             $serviceOrder->transactions()
                 ->whereIn('category', [
@@ -660,10 +705,17 @@ class ServiceOrderService
                     TransactionCategory::CHECKING_FEE,
                     TransactionCategory::REFUND,
                 ])
+                ->where(function ($q) {
+                    $q->where('category', '!=', TransactionCategory::REFUND)
+                        ->orWhereNull('notes')
+                        ->orWhere('notes', 'not like', 'Refund Garansi%');
+                })
                 ->delete();
 
             if (in_array($oldStatus, [ServiceStatus::TAKEN->value, ServiceStatus::RETURNED->value], true)) {
-                $serviceOrder->warranty()->delete();
+                $serviceOrder->warranty()
+                    ->where('status', '!=', WarrantyStatus::VOID->value)
+                    ->delete();
 
                 // Jika ini rollback dari RETURNED pada tiket KLAIM GARANSI yang sebelumnya me-VOID garansi asal,
                 // aktifkan kembali kartu garansi asal jika masa berlakunya masih berjalan.
@@ -689,9 +741,8 @@ class ServiceOrderService
      */
     public function attachSparepart(ServiceOrder $serviceOrder, int $sparePartId, int $quantity): array
     {
-        $sparePart = SparePart::findOrFail($sparePartId);
-
-        DB::transaction(function () use ($serviceOrder, $sparePart, $quantity) {
+        $freshSparePart = DB::transaction(function () use ($serviceOrder, $sparePartId, $quantity) {
+            $sparePart = SparePart::whereKey($sparePartId)->lockForUpdate()->firstOrFail();
             $status = $sparePart->is_always_indent ? 'indenting' : 'installed';
 
             $serviceOrder->spareParts()->attach($sparePart->id, [
@@ -703,9 +754,10 @@ class ServiceOrderService
             if (! $sparePart->is_always_indent) {
                 $sparePart->decrement('stock', $quantity);
             }
+
+            return $sparePart->fresh();
         });
 
-        $freshSparePart = $sparePart->fresh();
         // Peringatan minus HANYA jika stok aktual setelah dipotong benar-benar < 0 (bukan 0)
         $isMinusWarning = ! $freshSparePart->is_always_indent && $freshSparePart->stock < 0;
 
@@ -720,18 +772,32 @@ class ServiceOrderService
      */
     public function detachSparepart(ServiceOrder $serviceOrder, int $pivotId): SparePart
     {
-        $sparePart = $serviceOrder->spareParts()->wherePivot('id', $pivotId)->firstOrFail();
-        $quantity = (int) $sparePart->pivot->quantity;
+        return DB::transaction(function () use ($serviceOrder, $pivotId) {
+            $pivotRow = DB::table('service_order_sparepart')
+                ->where('id', $pivotId)
+                ->where('service_order_id', $serviceOrder->id)
+                ->lockForUpdate()
+                ->first();
 
-        DB::transaction(function () use ($serviceOrder, $sparePart, $pivotId, $quantity) {
-            $serviceOrder->spareParts()->wherePivot('id', $pivotId)->detach($sparePart->id);
-
-            if (! $sparePart->is_always_indent) {
-                $sparePart->increment('stock', $quantity);
+            if (! $pivotRow) {
+                throw (new ModelNotFoundException)->setModel(SparePart::class);
             }
-        });
 
-        return $sparePart->fresh();
+            $quantity = (int) $pivotRow->quantity;
+            $wasDeducted = $pivotRow->status !== 'indenting';
+
+            $lockedPart = SparePart::withTrashed()->whereKey($pivotRow->spare_part_id)->lockForUpdate()->firstOrFail();
+            $deleted = DB::table('service_order_sparepart')
+                ->where('id', $pivotId)
+                ->where('service_order_id', $serviceOrder->id)
+                ->delete();
+
+            if ($deleted > 0 && $wasDeducted && $quantity > 0) {
+                $lockedPart->increment('stock', $quantity);
+            }
+
+            return $lockedPart->fresh();
+        });
     }
 
     /**
@@ -741,10 +807,10 @@ class ServiceOrderService
     {
         DB::transaction(function () use ($serviceOrder) {
             // Kembalikan stok seluruh sparepart non-inden yang terpasang sebelum menghapus nota
-            $serviceOrder->load('spareParts');
+            $serviceOrder->load(['spareParts' => fn ($q) => $q->withTrashed()]);
             foreach ($serviceOrder->spareParts as $sp) {
-                if (! $sp->is_always_indent && (int) $sp->pivot->quantity > 0) {
-                    $sp->increment('stock', (int) $sp->pivot->quantity);
+                if ($sp->pivot->status !== 'indenting' && (int) $sp->pivot->quantity > 0) {
+                    SparePart::withTrashed()->whereKey($sp->id)->lockForUpdate()->first()?->increment('stock', (int) $sp->pivot->quantity);
                 }
             }
             $serviceOrder->spareParts()->detach();
@@ -766,7 +832,7 @@ class ServiceOrderService
             'createdBy:id,name',
             'technician:id,name',
             'handedOverBy:id,name',
-            'spareParts',
+            'spareParts' => fn ($q) => $q->withTrashed(),
             'warranty',
             'transactions',
         ]);

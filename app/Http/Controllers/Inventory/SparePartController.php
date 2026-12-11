@@ -4,8 +4,10 @@ namespace App\Http\Controllers\Inventory;
 
 use App\Http\Controllers\Controller;
 use App\Models\SparePart;
+use App\Support\ActivityLogger;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
@@ -15,7 +17,7 @@ class SparePartController extends Controller
 {
     public function index(Request $request): Response
     {
-        $isAdmin = (bool) auth()->user()?->hasRole('administrator');
+        $isAdmin = (bool) auth()->user()?->can('inventory.view_cost_price');
 
         $query = SparePart::query()
             ->withCount(['serviceOrders', 'posTransactionItems']);
@@ -33,7 +35,8 @@ class SparePartController extends Controller
             match ($filterStock) {
                 'available' => $query->where('stock', '>', 0),
                 'low' => $query->whereBetween('stock', [1, 5])->where('is_always_indent', false),
-                'empty' => $query->where('stock', 0),
+                'critical' => $query->where('stock', '<=', 5)->where('is_always_indent', false),
+                'empty' => $query->where('stock', 0)->where('is_always_indent', false),
                 'minus' => $query->where('stock', '<', 0),
                 default => null,
             };
@@ -74,7 +77,7 @@ class SparePartController extends Controller
                 : null,
         ];
 
-        return Inertia::render('inventory/spareparts/list', [
+        return Inertia::render('inventory/spareparts/index', [
             'spareparts' => $spareparts,
             'summary' => $summary,
             'filters' => [
@@ -119,7 +122,7 @@ class SparePartController extends Controller
 
     public function update(Request $request, SparePart $sparepart): RedirectResponse
     {
-        $isAdmin = (bool) auth()->user()?->hasRole('administrator');
+        $isAdmin = (bool) auth()->user()?->can('inventory.view_cost_price');
         $sku = $request->filled('sku') ? strtoupper(trim((string) $request->input('sku'))) : null;
         $request->merge(['sku' => $sku]);
 
@@ -168,16 +171,37 @@ class SparePartController extends Controller
             'reason.required' => 'Alasan penyesuaian stok wajib diisi untuk jejak audit.',
         ]);
 
-        $oldStock = (int) $sparepart->stock;
         $qty = (int) $validated['quantity'];
+        $oldStock = 0;
+        $newStock = 0;
 
-        $newStock = match ($validated['mode']) {
-            'add' => $oldStock + $qty,
-            'subtract' => $oldStock - $qty,
-            default => $qty,
-        };
+        $errorMessage = null;
 
-        $sparepart->update(['stock' => $newStock]);
+        DB::transaction(function () use ($sparepart, $validated, $qty, &$oldStock, &$newStock, &$errorMessage) {
+            $locked = SparePart::whereKey($sparepart->id)->lockForUpdate()->firstOrFail();
+            $oldStock = (int) $locked->stock;
+
+            $computed = match ($validated['mode']) {
+                'add' => $oldStock + $qty,
+                'subtract' => $oldStock - $qty,
+                default => $qty,
+            };
+
+            if ($validated['mode'] === 'subtract' && $qty > 0 && $computed < 0) {
+                $errorMessage = "Stok tidak cukup untuk dikurangi {$qty} pcs (Stok saat ini: {$oldStock}).";
+
+                return;
+            }
+
+            $newStock = $computed;
+            $locked->update(['stock' => $newStock]);
+        });
+
+        if ($errorMessage !== null) {
+            return back()->withErrors([
+                'quantity' => $errorMessage,
+            ]);
+        }
 
         Log::info("Stock Opname SparePart #{$sparepart->id} ({$sparepart->name})", [
             'user_id' => auth()->id(),
@@ -187,6 +211,20 @@ class SparePartController extends Controller
             'new_stock' => $newStock,
             'reason' => $validated['reason'],
         ]);
+
+        ActivityLogger::record(
+            'inventory',
+            'adjust_stock',
+            "Penyesuaian stok {$sparepart->name}: {$oldStock} → {$newStock} Pcs ({$validated['reason']})",
+            $sparepart,
+            [
+                'sparepart' => $sparepart->name,
+                'old_stock' => $oldStock,
+                'new_stock' => $newStock,
+                'reason' => $validated['reason'],
+            ],
+            'warning',
+        );
 
         Inertia::flash('toast', [
             'type' => 'success',
@@ -216,7 +254,17 @@ class SparePartController extends Controller
             return back();
         }
 
+        $sparepartName = $sparepart->name;
         $sparepart->delete();
+
+        ActivityLogger::record(
+            'inventory',
+            'delete',
+            "Memindahkan sparepart {$sparepartName} ke Arsip Data",
+            $sparepart,
+            ['sparepart' => $sparepartName],
+            'warning',
+        );
 
         Inertia::flash('toast', [
             'type' => 'success',

@@ -2,7 +2,6 @@
 
 namespace App\Models;
 
-use App\Enums\SparepartStatus;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -14,7 +13,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'purchase_price',
     'selling_price',
     'stock',
-    'is_always_indent'
+    'is_always_indent',
 ])]
 class SparePart extends Model
 {
@@ -47,7 +46,6 @@ class SparePart extends Model
     {
         return $this->belongsToMany(ServiceOrder::class, 'service_order_sparepart')
             ->withPivot(['quantity', 'price', 'status'])
-            ->withCasts(['status' => SparepartStatus::class])
             ->withTimestamps();
     }
 

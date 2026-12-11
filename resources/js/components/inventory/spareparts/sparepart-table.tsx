@@ -1,4 +1,3 @@
-import { usePage } from '@inertiajs/react';
 import {
     AlertTriangle,
     Pencil,
@@ -15,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import Pagination from '@/components/ui/pagination';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { usePermission } from '@/hooks/use-permission';
 import type { PaginatedData } from '@/types/global';
 import type { SparePart } from '@/types/sparepart';
 import { SparepartAlert } from './sparepart-alert';
@@ -22,10 +22,12 @@ import { SparepartForm } from './sparepart-form';
 import { SparepartOpnameModal } from './sparepart-opname-modal';
 
 export function SparepartTable({ spareparts }: { spareparts: PaginatedData<SparePart> }) {
-    const { auth } = usePage<any>().props;
-    const roles: string[] = auth?.user?.roles ?? [];
-    const isAdmin = roles.includes('administrator');
-    const canManage = isAdmin || roles.includes('pegawai');
+    const { can } = usePermission();
+    const canViewCostPrice = can('inventory.view_cost_price');
+    const canManage = can('inventory.spareparts.manage');
+    const canAdjustStock = can('inventory.spareparts.adjust_stock');
+    const canDelete = can('inventory.spareparts.delete');
+    const hasAnyAction = canManage || canAdjustStock || canDelete;
 
     const [editPart, setEditPart] = useState<SparePart | null>(null);
     const [opnamePart, setOpnamePart] = useState<SparePart | null>(null);
@@ -95,7 +97,7 @@ export function SparepartTable({ spareparts }: { spareparts: PaginatedData<Spare
         );
     };
 
-    const colSpan = 5 + (isAdmin ? 1 : 0) + (canManage ? 1 : 0);
+    const colSpan = 5 + (canViewCostPrice ? 1 : 0) + (hasAnyAction ? 1 : 0);
 
     return (
         <TooltipProvider>
@@ -104,11 +106,11 @@ export function SparepartTable({ spareparts }: { spareparts: PaginatedData<Spare
                     <TableRow className="bg-muted/50">
                         <TableHead className="w-[55px] text-center">No</TableHead>
                         <TableHead>Informasi Barang</TableHead>
-                        {isAdmin && <TableHead>Harga Modal</TableHead>}
+                        {canViewCostPrice && <TableHead>Harga Modal</TableHead>}
                         <TableHead>Harga Jual</TableHead>
                         <TableHead>Terpakai</TableHead>
                         <TableHead className="text-center">Sisa Stok</TableHead>
-                        {canManage && <TableHead className="w-[120px] text-right">Aksi</TableHead>}
+                        {hasAnyAction && <TableHead className="w-[120px] text-right">Aksi</TableHead>}
                     </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -144,7 +146,7 @@ export function SparepartTable({ spareparts }: { spareparts: PaginatedData<Spare
                                             )}
                                         </div>
                                     </TableCell>
-                                    {isAdmin && (
+                                    {canViewCostPrice && (
                                         <TableCell>
                                             <div className="font-mono text-sm text-foreground">
                                                 {formatRupiah(part.purchase_price)}
@@ -176,60 +178,62 @@ export function SparepartTable({ spareparts }: { spareparts: PaginatedData<Spare
                                         </div>
                                     </TableCell>
                                     <TableCell className="text-center">{renderStockBadge(part)}</TableCell>
-                                    {canManage && (
+                                    {hasAnyAction && (
                                         <TableCell className="text-right">
                                             <div className="flex items-center justify-end gap-1">
-                                                <Tooltip>
-                                                    <TooltipTrigger asChild>
-                                                        <Button
-                                                            type="button"
-                                                            size="icon"
-                                                            variant="ghost"
-                                                            className="h-8 w-8 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40"
-                                                            onClick={() => setEditPart(part)}
-                                                        >
-                                                            <Pencil className="h-4 w-4" />
-                                                        </Button>
-                                                    </TooltipTrigger>
-                                                    <TooltipContent className="text-xs">Edit Data</TooltipContent>
-                                                </Tooltip>
+                                                {canManage && (
+                                                    <Tooltip>
+                                                        <TooltipTrigger asChild>
+                                                            <Button
+                                                                type="button"
+                                                                size="icon"
+                                                                variant="ghost"
+                                                                className="h-8 w-8 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                                                                onClick={() => setEditPart(part)}
+                                                            >
+                                                                <Pencil className="h-4 w-4" />
+                                                            </Button>
+                                                        </TooltipTrigger>
+                                                        <TooltipContent className="text-xs">Edit Data</TooltipContent>
+                                                    </Tooltip>
+                                                )}
 
-                                                {isAdmin && (
-                                                    <>
-                                                        <Tooltip>
-                                                            <TooltipTrigger asChild>
-                                                                <Button
-                                                                    type="button"
-                                                                    size="icon"
-                                                                    variant="ghost"
-                                                                    className="h-8 w-8 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                                                                    onClick={() => setOpnamePart(part)}
-                                                                >
-                                                                    <SlidersHorizontal className="h-4 w-4" />
-                                                                </Button>
-                                                            </TooltipTrigger>
-                                                            <TooltipContent className="text-xs">
-                                                                Stock Opname (Sesuaikan Stok)
-                                                            </TooltipContent>
-                                                        </Tooltip>
+                                                {canAdjustStock && (
+                                                    <Tooltip>
+                                                        <TooltipTrigger asChild>
+                                                            <Button
+                                                                type="button"
+                                                                size="icon"
+                                                                variant="ghost"
+                                                                className="h-8 w-8 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                                                                onClick={() => setOpnamePart(part)}
+                                                            >
+                                                                <SlidersHorizontal className="h-4 w-4" />
+                                                            </Button>
+                                                        </TooltipTrigger>
+                                                        <TooltipContent className="text-xs">
+                                                            Stock Opname (Sesuaikan Stok)
+                                                        </TooltipContent>
+                                                    </Tooltip>
+                                                )}
 
-                                                        <Tooltip>
-                                                            <TooltipTrigger asChild>
-                                                                <Button
-                                                                    type="button"
-                                                                    size="icon"
-                                                                    variant="ghost"
-                                                                    className="h-8 w-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                                                                    onClick={() => triggerAlert('delete', part)}
-                                                                >
-                                                                    <Trash2 className="h-4 w-4" />
-                                                                </Button>
-                                                            </TooltipTrigger>
-                                                            <TooltipContent className="text-xs">
-                                                                Hapus Barang
-                                                            </TooltipContent>
-                                                        </Tooltip>
-                                                    </>
+                                                {canDelete && (
+                                                    <Tooltip>
+                                                        <TooltipTrigger asChild>
+                                                            <Button
+                                                                type="button"
+                                                                size="icon"
+                                                                variant="ghost"
+                                                                className="h-8 w-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                                                onClick={() => triggerAlert('delete', part)}
+                                                            >
+                                                                <Trash2 className="h-4 w-4" />
+                                                            </Button>
+                                                        </TooltipTrigger>
+                                                        <TooltipContent className="text-xs">
+                                                            Hapus Barang
+                                                        </TooltipContent>
+                                                    </Tooltip>
                                                 )}
                                             </div>
                                         </TableCell>

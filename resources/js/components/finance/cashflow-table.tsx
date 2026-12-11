@@ -1,4 +1,4 @@
-import { router, usePage } from '@inertiajs/react';
+import { router } from '@inertiajs/react';
 import { format } from 'date-fns';
 import { id } from 'date-fns/locale';
 import {
@@ -30,6 +30,7 @@ import { Button } from '@/components/ui/button';
 import Pagination from '@/components/ui/pagination';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { usePermission } from '@/hooks/use-permission';
 import type { CashflowTransaction } from '@/types/finance';
 import type { PaginatedData } from '@/types/global';
 
@@ -57,7 +58,7 @@ const getCategoryBadge = (category: string) => {
             };
         case 'biaya_pengecekan':
             return {
-                label: 'Biaya Cek (Batal)',
+                label: 'Biaya Cek',
                 className: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
             };
         case 'penjualan_kasir':
@@ -106,8 +107,9 @@ const getPaymentMethodBadge = (method: string) => {
 };
 
 export function CashflowTable({ transactions, onEditManual }: CashflowTableProps) {
-    const { auth } = usePage<any>().props;
-    const isAdmin = Boolean(auth?.user?.roles?.includes('administrator'));
+    const { can } = usePermission();
+    const canManageCashflow = can('finance.cashflow.manage');
+    const canViewServices = can('services.view');
 
     const [deleteTarget, setDeleteTarget] = useState<CashflowTransaction | null>(null);
 
@@ -205,7 +207,7 @@ export function CashflowTable({ transactions, onEditManual }: CashflowTableProps
                                         </TableCell>
                                         <TableCell className="text-right">
                                             <div className="flex items-center justify-end gap-1">
-                                                {item.is_manual && isAdmin ? (
+                                                {item.is_manual && canManageCashflow ? (
                                                     <>
                                                         <Tooltip>
                                                             <TooltipTrigger asChild>
@@ -235,7 +237,7 @@ export function CashflowTable({ transactions, onEditManual }: CashflowTableProps
                                                             <TooltipContent className="text-xs">Hapus Transaksi Manual</TooltipContent>
                                                         </Tooltip>
                                                     </>
-                                                ) : item.service_order_number ? (
+                                                ) : item.service_order_number && canViewServices ? (
                                                     <Tooltip>
                                                         <TooltipTrigger asChild>
                                                             <Button
@@ -262,7 +264,7 @@ export function CashflowTable({ transactions, onEditManual }: CashflowTableProps
                                                         </TooltipTrigger>
                                                         <TooltipContent className="text-xs">
                                                             {item.is_manual
-                                                                ? 'Edit/Hapus khusus Administrator'
+                                                                ? 'Membutuhkan izin Kelola Arus Kas untuk edit/hapus'
                                                                 : 'Terkunci — transaksi otomatis dari modul asal'}
                                                         </TooltipContent>
                                                     </Tooltip>

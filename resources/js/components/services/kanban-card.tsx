@@ -19,10 +19,17 @@ export function KanbanCard({ service, index, onClick }: KanbanCardProps) {
     const finalCost = service.financials?.final || service.final_cost;
     const estimatedCost = service.financials?.estimated || service.estimated_cost;
     const dp = service.financials?.dp || service.down_payment;
+    const isCancelled = service.status === 'cancelled';
 
-    const displayCostRaw = finalCost || estimatedCost;
+    const displayCostRaw = isCancelled ? finalCost : finalCost || estimatedCost;
     const costText = formatRupiah(displayCostRaw);
-    const costLabel = finalCost ? 'Tagihan:' : estimatedCost ? 'Est:' : '';
+    const costLabel = finalCost
+        ? isCancelled
+            ? 'Biaya Cek:'
+            : 'Tagihan:'
+        : !isCancelled && estimatedCost
+          ? 'Est:'
+          : '';
     const isWarrantyClaim = service.complaint.includes('KLAIM GARANSI');
     const isAtStore =
         service.is_unit_left_at_store === undefined

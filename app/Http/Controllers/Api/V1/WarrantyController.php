@@ -3,13 +3,16 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Enums\ServiceStatus;
+use App\Enums\WarrantyStatus;
 use App\Events\ServiceOrderCreated;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\V1\ServiceOrderResource;
 use App\Http\Resources\V1\WarrantyResource;
+use App\Models\Customer;
 use App\Models\ServiceOrder;
 use App\Models\Warranty;
 use App\Traits\ApiResponse;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -25,22 +28,62 @@ class WarrantyController extends Controller
     public function index(Request $request): JsonResponse
     {
         $perPage = min(max((int) $request->query('per_page', 15), 1), 100);
-        $search = $request->query('search');
+        $search = trim((string) $request->query('search', ''));
         $status = $request->query('status', 'all');
+        $source = $request->query('source', 'all');
 
         $query = Warranty::with([
+            'serviceOrder' => fn ($q) => $q->withTrashed(),
             'serviceOrder.customer' => fn ($q) => $q->withTrashed(),
             'serviceOrder.device' => fn ($q) => $q->withTrashed(),
+            'posTransaction.customer' => fn ($q) => $q->withTrashed(),
+            'posTransaction.items.product' => fn ($q) => $q->withTrashed(),
         ]);
 
-        if (! empty($search)) {
-            $query->where(function ($q) use ($search) {
+        if ($source === 'service') {
+            $query->whereNotNull('service_order_id');
+        } elseif ($source === 'pos') {
+            $query->whereNull('service_order_id')->whereNotNull('pos_transaction_id');
+        }
+
+        if ($search !== '') {
+            $digits = preg_replace('/\D+/', '', $search) ?? '';
+            $normalizedPhone = str_starts_with($digits, '0') ? '62'.substr($digits, 1) : $digits;
+
+            $query->where(function ($q) use ($search, $normalizedPhone) {
                 $q->where('warranty_code', 'like', "%{$search}%")
-                    ->orWhereHas('serviceOrder', function ($qs) use ($search) {
-                        $qs->where('order_number', 'like', "%{$search}%")
-                            ->orWhereHas('customer', function ($qc) use ($search) {
-                                $qc->where('name', 'like', "%{$search}%")
+                    ->orWhereHas('serviceOrder', function ($qs) use ($search, $normalizedPhone) {
+                        $qs->withTrashed()
+                            ->where('order_number', 'like', "%{$search}%")
+                            ->orWhereHas('device', function ($qd) use ($search) {
+                                $qd->withTrashed()
+                                    ->where('brand', 'like', "%{$search}%")
+                                    ->orWhere('model', 'like', "%{$search}%")
+                                    ->orWhere('serial_number', 'like', "%{$search}%");
+                            })
+                            ->orWhereHas('customer', function ($qc) use ($search, $normalizedPhone) {
+                                $qc->withTrashed()
+                                    ->where('name', 'like', "%{$search}%")
                                     ->orWhere('phone', 'like', "%{$search}%");
+                                if ($normalizedPhone !== '' && $normalizedPhone !== $search) {
+                                    $qc->orWhere('phone', 'like', "%{$normalizedPhone}%");
+                                }
+                            });
+                    })
+                    ->orWhereHas('posTransaction', function ($qp) use ($search, $normalizedPhone) {
+                        $qp->where('invoice_number', 'like', "%{$search}%")
+                            ->orWhereHas('items.product', function ($qprod) use ($search) {
+                                $qprod->withTrashed()
+                                    ->where('name', 'like', "%{$search}%")
+                                    ->orWhere('brand', 'like', "%{$search}%");
+                            })
+                            ->orWhereHas('customer', function ($qc) use ($search, $normalizedPhone) {
+                                $qc->withTrashed()
+                                    ->where('name', 'like', "%{$search}%")
+                                    ->orWhere('phone', 'like', "%{$search}%");
+                                if ($normalizedPhone !== '' && $normalizedPhone !== $search) {
+                                    $qc->orWhere('phone', 'like', "%{$normalizedPhone}%");
+                                }
                             });
                     });
             });
@@ -48,11 +91,23 @@ class WarrantyController extends Controller
 
         if (! empty($status) && $status !== 'all') {
             if ($status === 'expired') {
-                $query->where('end_date', '<', today())->where('status', 'active');
+                $query->where(function ($q) {
+                    $q->where('status', WarrantyStatus::EXPIRED->value)
+                        ->orWhere(function ($q2) {
+                            $q2->where('status', WarrantyStatus::ACTIVE->value)
+                                ->whereDate('end_date', '<', today());
+                        });
+                });
+            } elseif ($status === 'claimed') {
+                $query->where('claim_count', '>', 0);
+            } elseif ($status === 'expiring_soon') {
+                $query->where('status', WarrantyStatus::ACTIVE->value)
+                    ->whereDate('end_date', '>=', today())
+                    ->whereDate('end_date', '<=', today()->addDays(7));
             } else {
                 $query->where('status', $status);
-                if ($status === 'active') {
-                    $query->where('end_date', '>=', today());
+                if ($status === WarrantyStatus::ACTIVE->value) {
+                    $query->whereDate('end_date', '>=', today());
                 }
             }
         }
@@ -76,7 +131,13 @@ class WarrantyController extends Controller
         ]);
 
         $warranty->update($validated);
-        $warranty->load(['serviceOrder.customer', 'serviceOrder.device']);
+        $warranty->load([
+            'serviceOrder' => fn ($q) => $q->withTrashed(),
+            'serviceOrder.customer' => fn ($q) => $q->withTrashed(),
+            'serviceOrder.device' => fn ($q) => $q->withTrashed(),
+            'posTransaction.customer' => fn ($q) => $q->withTrashed(),
+            'posTransaction.items.product' => fn ($q) => $q->withTrashed(),
+        ]);
 
         return $this->successResponse(
             new WarrantyResource($warranty),
@@ -90,10 +151,13 @@ class WarrantyController extends Controller
     public function claim(Request $request, Warranty $warranty): JsonResponse
     {
         $validated = $request->validate([
-            'complaint' => ['required', 'string'],
+            'complaint' => ['required', 'string', 'max:1000'],
         ]);
 
-        if ($warranty->status !== 'active' || ($warranty->end_date && $warranty->end_date < today())) {
+        $rawStatus = $warranty->status instanceof WarrantyStatus ? $warranty->status->value : (string) $warranty->status;
+        $isExpired = $warranty->end_date && Carbon::parse($warranty->end_date)->startOfDay()->lt(today());
+
+        if ($rawStatus !== WarrantyStatus::ACTIVE->value || $isExpired) {
             return $this->errorResponse(
                 'Garansi tidak aktif atau sudah kedaluwarsa.',
                 422,
@@ -104,11 +168,46 @@ class WarrantyController extends Controller
 
         try {
             $newOrder = DB::transaction(function () use ($warranty, $validated, $request) {
-                $warranty->increment('claim_count');
-                $oldOrder = $warranty->serviceOrder;
+                $lockedWarranty = Warranty::whereKey($warranty->id)->lockForUpdate()->firstOrFail();
+                $lockedStatus = $lockedWarranty->status instanceof WarrantyStatus
+                    ? $lockedWarranty->status->value
+                    : (string) $lockedWarranty->status;
+                if ($lockedStatus !== WarrantyStatus::ACTIVE->value || ($lockedWarranty->end_date && Carbon::parse($lockedWarranty->end_date)->startOfDay()->lt(today()))) {
+                    throw new \RuntimeException('Garansi tidak aktif atau sudah kedaluwarsa.');
+                }
+
+                $lockedWarranty->increment('claim_count');
+
+                if ($lockedWarranty->service_order_id) {
+                    $oldOrder = $lockedWarranty->serviceOrder()->withTrashed()->firstOrFail();
+                    $customerId = $oldOrder->customer_id;
+                    $deviceId = $oldOrder->device_id;
+                    $equipments = $oldOrder->equipments;
+                } else {
+                    $posTx = $lockedWarranty->posTransaction()->with([
+                        'customer' => fn ($q) => $q->withTrashed(),
+                        'items.product' => fn ($q) => $q->withTrashed(),
+                    ])->firstOrFail();
+
+                    $customer = $posTx->customer ?? Customer::firstOrCreate(
+                        ['phone' => '620000000000'],
+                        ['name' => 'Pelanggan POS']
+                    );
+                    $posProduct = $posTx->items->first(fn ($i) => $i->product !== null)?->product;
+                    $device = $customer->devices()->create([
+                        'device_type' => 'Laptop',
+                        'brand' => $posProduct?->brand,
+                        'model' => $posProduct?->name ?? 'Unit Laptop POS',
+                    ]);
+
+                    $customerId = $customer->id;
+                    $deviceId = $device->id;
+                    $equipments = [];
+                }
 
                 $datePrefix = 'SRV-'.now()->format('Ymd').'-';
-                $lastOrder = ServiceOrder::where('order_number', 'like', $datePrefix.'%')
+                $lastOrder = ServiceOrder::withTrashed()
+                    ->where('order_number', 'like', $datePrefix.'%')
                     ->orderBy('order_number', 'desc')
                     ->lockForUpdate()
                     ->first();
@@ -116,12 +215,12 @@ class WarrantyController extends Controller
                 $nextSequence = $lastOrder ? (int) substr($lastOrder->order_number, -3) + 1 : 1;
                 $orderNumber = $datePrefix.str_pad((string) $nextSequence, 3, '0', STR_PAD_LEFT);
 
-                $order = ServiceOrder::create([
+                return ServiceOrder::create([
                     'order_number' => $orderNumber,
-                    'customer_id' => $oldOrder->customer_id,
-                    'device_id' => $oldOrder->device_id,
-                    'complaint' => 'KLAIM GARANSI ('.$warranty->warranty_code.'): '.$validated['complaint'],
-                    'equipments' => $oldOrder->equipments,
+                    'customer_id' => $customerId,
+                    'device_id' => $deviceId,
+                    'complaint' => 'KLAIM GARANSI ('.$lockedWarranty->warranty_code.'): '.$validated['complaint'],
+                    'equipments' => $equipments,
                     'status' => ServiceStatus::WAITING_CHECKING,
                     'is_technician_on_site' => false,
                     'is_unit_left_at_store' => true,
@@ -129,13 +228,16 @@ class WarrantyController extends Controller
                     'down_payment' => 0,
                     'created_by' => $request->user()->id,
                 ]);
-
-                ServiceOrderCreated::dispatch($order);
-
-                return $order;
             });
 
-            $newOrder->load(['customer', 'device', 'spareParts', 'transactions']);
+            ServiceOrderCreated::dispatch($newOrder, false);
+
+            $newOrder->load([
+                'customer' => fn ($q) => $q->withTrashed(),
+                'device' => fn ($q) => $q->withTrashed(),
+                'spareParts' => fn ($q) => $q->withTrashed(),
+                'transactions',
+            ]);
 
             return $this->successResponse(
                 new ServiceOrderResource($newOrder),
@@ -149,4 +251,3 @@ class WarrantyController extends Controller
         }
     }
 }
-

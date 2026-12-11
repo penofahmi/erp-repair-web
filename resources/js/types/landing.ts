@@ -5,6 +5,22 @@ export interface LandingProductImage {
     is_primary: boolean;
 }
 
+export interface LandingProductVariant {
+    id: number;
+    label: string;
+    specs: string;
+    processor: string | null;
+    ram: string | null;
+    storage: string | null;
+    vga: string | null;
+    condition_notes: string | null;
+    price: string;
+    raw_price: number;
+    stock_qty: number;
+    booked_qty: number;
+    status: 'ready' | 'booked' | 'sold';
+}
+
 export interface LandingProduct {
     id: number;
     slug: string;
@@ -14,6 +30,10 @@ export interface LandingProduct {
     price: string;
     status: string;
     warranty_days?: number;
+    stock_qty?: number;
+    variants_count?: number;
+    selected_variant_id?: number | null;
+    selected_variant_label?: string | null;
     image: string | null;
     images_count?: number;
 }
@@ -26,6 +46,7 @@ export interface LandingProductDetail extends LandingProduct {
     condition_notes: string | null;
     raw_price: number;
     warranty_days: number;
+    variants?: LandingProductVariant[];
     images: LandingProductImage[];
 }
 

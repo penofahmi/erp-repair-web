@@ -24,6 +24,7 @@ export interface PaginatedData<T> {
 }
 
 export interface GlobalPageProps {
+    [key: string]: unknown;
     flash?: {
         toast?: {
             type: 'success' | 'error' | 'warning' | 'info';

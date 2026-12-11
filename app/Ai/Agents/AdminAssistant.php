@@ -77,7 +77,7 @@ PROMPT;
         $tools = [
             new GetServiceQueueSummary,
             new GetOperationalAnalytics($this->canViewFinance),
-            new GetInventoryAndBookingSummary($this->isAdmin),
+            new GetInventoryAndBookingSummary($this->isAdmin, $this->canViewFinance),
             new CheckServiceStatus,
             new SearchProductCatalog,
             new SearchSparePartCatalog,
@@ -91,4 +91,3 @@ PROMPT;
         return $tools;
     }
 }
-

@@ -10,9 +10,10 @@ use Illuminate\Database\Eloquent\Model;
     'pos_transaction_id',
     'spare_part_id',
     'product_id',
+    'product_variant_id',
     'quantity',
     'price',
-    'subtotal'
+    'subtotal',
 ])]
 class PosTransactionItem extends Model
 {
@@ -45,8 +46,14 @@ class PosTransactionItem extends Model
     {
         return $this->belongsTo(SparePart::class);
     }
+
     public function product()
     {
         return $this->belongsTo(Product::class);
+    }
+
+    public function productVariant()
+    {
+        return $this->belongsTo(ProductVariant::class, 'product_variant_id');
     }
 }

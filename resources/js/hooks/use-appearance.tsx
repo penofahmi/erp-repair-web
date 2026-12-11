@@ -29,12 +29,25 @@ const setCookie = (name: string, value: string, days = 365): void => {
     document.cookie = `${name}=${value};path=/;max-age=${maxAge};SameSite=Lax`;
 };
 
+const getDefaultAppearance = (): Appearance => {
+    if (typeof document === 'undefined') {
+        return 'system';
+    }
+
+    const attr = document.documentElement.dataset.defaultAppearance;
+    if (attr === 'light' || attr === 'dark' || attr === 'system') {
+        return attr;
+    }
+
+    return 'system';
+};
+
 const getStoredAppearance = (): Appearance => {
     if (typeof window === 'undefined') {
         return 'system';
     }
 
-    return (localStorage.getItem('appearance') as Appearance) || 'system';
+    return (localStorage.getItem('appearance') as Appearance) || getDefaultAppearance();
 };
 
 const isDarkMode = (appearance: Appearance): boolean => {
@@ -75,13 +88,16 @@ export function initializeTheme(): void {
         return;
     }
 
-    if (!localStorage.getItem('appearance')) {
-        localStorage.setItem('appearance', 'system');
-        setCookie('appearance', 'system');
-    }
-
     currentAppearance = getStoredAppearance();
     applyTheme(currentAppearance);
+
+    const ssrTheme = document.documentElement.getAttribute('data-theme');
+    if (!ssrTheme) {
+        const storedPreset = localStorage.getItem('theme_preset');
+        if (storedPreset && storedPreset !== 'wood') {
+            document.documentElement.setAttribute('data-theme', storedPreset);
+        }
+    }
 
     // Set up system theme change listener
     mediaQuery()?.addEventListener('change', handleSystemThemeChange);

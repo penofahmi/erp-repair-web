@@ -30,6 +30,7 @@ import {
     TableRow,
 } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { usePermission } from '@/hooks/use-permission';
 import { formatIndonesianPhone } from '@/lib/utils';
 import type { PaginatedData } from '@/types/global';
 import type { ChatLog } from '@/types/settings';
@@ -39,6 +40,8 @@ interface LogTableProps {
 }
 
 export function LogTable({ logs }: LogTableProps) {
+    const { can } = usePermission();
+    const canViewServices = can('services.view');
     const [selectedLog, setSelectedLog] = useState<ChatLog | null>(null);
 
     const getIntentBadge = (intent: string | null) => {
@@ -320,13 +323,19 @@ export function LogTable({ logs }: LogTableProps) {
                                                 {item.message}
                                             </button>
                                             {item.service_order && (
-                                                <Link
-                                                    href={`/services/${item.service_order.id}`}
-                                                    className="mt-0.5 inline-flex items-center gap-1 font-mono text-xs text-primary hover:underline"
-                                                >
-                                                    {item.service_order.order_number}
-                                                    <ExternalLink className="h-3 w-3" />
-                                                </Link>
+                                                canViewServices ? (
+                                                    <Link
+                                                        href={`/services/${item.service_order.id}`}
+                                                        className="mt-0.5 inline-flex items-center gap-1 font-mono text-xs text-primary hover:underline"
+                                                    >
+                                                        {item.service_order.order_number}
+                                                        <ExternalLink className="h-3 w-3" />
+                                                    </Link>
+                                                ) : (
+                                                    <span className="mt-0.5 inline-flex items-center gap-1 font-mono text-xs text-muted-foreground">
+                                                        {item.service_order.order_number}
+                                                    </span>
+                                                )
                                             )}
                                         </TableCell>
                                         <TableCell>{getStateBadge(item.handling_status)}</TableCell>

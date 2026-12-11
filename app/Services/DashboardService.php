@@ -150,23 +150,22 @@ class DashboardService
         Carbon $endDate,
         bool $includeFinance
     ): array {
-        $groupExprTx = match ($period) {
-            'today' => 'HOUR(transaction_date)',
-            'year' => 'MONTH(transaction_date)',
-            default => 'DATE(transaction_date)',
+        $isSqlite = DB::getDriverName() === 'sqlite';
+
+        $bucketExpr = function (string $col) use ($period, $isSqlite): string {
+            if ($period === 'today') {
+                return $isSqlite ? "CAST(strftime('%H', {$col}) AS INTEGER)" : "HOUR({$col})";
+            }
+            if ($period === 'year') {
+                return $isSqlite ? "CAST(strftime('%m', {$col}) AS INTEGER)" : "MONTH({$col})";
+            }
+
+            return "DATE({$col})";
         };
 
-        $groupExprCreated = match ($period) {
-            'today' => 'HOUR(created_at)',
-            'year' => 'MONTH(created_at)',
-            default => 'DATE(created_at)',
-        };
-
-        $groupExprUpdated = match ($period) {
-            'today' => 'HOUR(updated_at)',
-            'year' => 'MONTH(updated_at)',
-            default => 'DATE(updated_at)',
-        };
+        $groupExprTx = $bucketExpr('transaction_date');
+        $groupExprCreated = $bucketExpr('created_at');
+        $groupExprUpdated = $bucketExpr('updated_at');
 
         // Query 1: Transaksi Keuangan (Grouped)
         $txRows = collect();
@@ -182,7 +181,7 @@ class DashboardService
                 ->whereBetween('transaction_date', [$startDate, $endDate])
                 ->groupBy(DB::raw($groupExprTx))
                 ->get()
-                ->keyBy('bucket');
+                ->keyBy(fn ($r) => in_array($period, ['today', 'year'], true) ? (int) $r->bucket : (string) $r->bucket);
         }
 
         // Query 2: Servisan Masuk (Grouped)
@@ -195,7 +194,7 @@ class DashboardService
             ->whereBetween('created_at', [$startDate, $endDate])
             ->groupBy(DB::raw($groupExprCreated))
             ->get()
-            ->keyBy('bucket');
+            ->keyBy(fn ($r) => in_array($period, ['today', 'year'], true) ? (int) $r->bucket : (string) $r->bucket);
 
         // Query 3: Servisan Selesai / Diambil (Grouped)
         $serviceDoneRows = DB::table('service_orders')
@@ -208,7 +207,7 @@ class DashboardService
             ->whereBetween('updated_at', [$startDate, $endDate])
             ->groupBy(DB::raw($groupExprUpdated))
             ->get()
-            ->keyBy('bucket');
+            ->keyBy(fn ($r) => in_array($period, ['today', 'year'], true) ? (int) $r->bucket : (string) $r->bucket);
 
         // Query 4: Jumlah Transaksi POS (Grouped)
         $posCountRows = DB::table('pos_transactions')
@@ -219,12 +218,22 @@ class DashboardService
             ->whereBetween('created_at', [$startDate, $endDate])
             ->groupBy(DB::raw($groupExprCreated))
             ->get()
-            ->keyBy('bucket');
+            ->keyBy(fn ($r) => in_array($period, ['today', 'year'], true) ? (int) $r->bucket : (string) $r->bucket);
 
         // Susun titik waktu sesuai periode
         $buckets = [];
         if ($period === 'today') {
-            for ($h = 8; $h <= 21; $h++) {
+            $activeHours = collect([
+                ...$txRows->keys()->all(),
+                ...$serviceInRows->keys()->all(),
+                ...$serviceDoneRows->keys()->all(),
+                ...$posCountRows->keys()->all(),
+            ])->map(fn ($h) => (int) $h);
+
+            $minHour = $activeHours->isNotEmpty() ? min(8, (int) $activeHours->min()) : 8;
+            $maxHour = $activeHours->isNotEmpty() ? max(21, (int) $activeHours->max()) : 21;
+
+            for ($h = $minHour; $h <= $maxHour; $h++) {
                 $hourLabel = sprintf('%02d:00', $h);
                 $buckets[] = ['key' => $h, 'label' => $hourLabel, 'date' => $hourLabel];
             }

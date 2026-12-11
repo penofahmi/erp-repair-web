@@ -49,6 +49,7 @@ export function BookingModal({ laptop, store, onClose }: BookingModalProps) {
 
     const { data, setData, post, processing, errors, reset, clearErrors } = useForm({
         product_id: laptop?.id ?? 0,
+        product_variant_id: laptop?.selected_variant_id ?? null as number | null,
         customer_name: '',
         customer_phone: '',
     });
@@ -57,12 +58,16 @@ export function BookingModal({ laptop, store, onClose }: BookingModalProps) {
 
     useEffect(() => {
         if (laptop) {
-            setData('product_id', laptop.id);
+            setData((prev) => ({
+                ...prev,
+                product_id: laptop.id,
+                product_variant_id: laptop.selected_variant_id ?? null,
+            }));
             setBookingResult(null);
             setCopied(false);
             clearErrors();
         }
-    }, [laptop?.id]);
+    }, [laptop?.id, laptop?.selected_variant_id]);
 
     useEffect(() => {
         return router.on('flash', (event) => {
@@ -282,7 +287,12 @@ export function BookingModal({ laptop, store, onClose }: BookingModalProps) {
                                         </div>
                                     )}
                                     <div className="min-w-0 flex-1">
-                                        <p className="truncate font-bold text-white">{laptop.name}</p>
+                                        <p className="truncate font-bold text-white">
+                                            {laptop.name}
+                                            {laptop.selected_variant_label
+                                                ? ` (${laptop.selected_variant_label})`
+                                                : ''}
+                                        </p>
                                         <p className="line-clamp-1 text-xs text-zinc-400">{laptop.specs}</p>
                                         <p className="mt-1 text-base font-extrabold text-primary">
                                             {laptop.price}

@@ -2,18 +2,17 @@
 
 namespace Database\Seeders;
 
+use App\Support\Permissions;
 use Illuminate\Database\Seeder;
-use App\Models\User;
-use Spatie\Permission\Models\Role;
-use Illuminate\Support\Facades\Hash;
 
 class RoleSeeder extends Seeder
 {
+    /**
+     * Seed role bawaan utama (administrator) serta 2 role starter (kasir & teknisi)
+     * yang dapat diubah nama, hak akses, maupun dihapus oleh Administrator.
+     */
     public function run(): void
     {
-        // Gunakan firstOrCreate untuk memastikan tidak ada duplikasi role jika seeder dijalankan lebih dari sekali
-        Role::firstOrCreate(['name' => 'administrator']);
-        Role::firstOrCreate(['name' => 'teknisi']);
-        Role::firstOrCreate(['name' => 'pegawai']);
+        Permissions::seedDefaultRoles();
     }
 }

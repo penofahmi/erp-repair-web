@@ -1,25 +1,29 @@
+import { cn } from '@/lib/utils';
+
 export default function Heading({
     title,
     description,
     variant = 'default',
+    className,
 }: {
     title: string;
     description?: string;
     variant?: 'default' | 'small';
+    className?: string;
 }) {
     return (
-        <header className={variant === 'small' ? '' : 'mb-8 space-y-0.5'}>
+        <header className={cn(variant === 'small' ? 'space-y-0.5' : 'space-y-1', className)}>
             <h2
                 className={
                     variant === 'small'
-                        ? 'mb-0.5 text-base font-medium'
-                        : 'text-xl font-semibold tracking-tight'
+                        ? 'text-base font-semibold tracking-tight text-foreground'
+                        : 'text-xl font-semibold tracking-tight text-foreground'
                 }
             >
                 {title}
             </h2>
             {description && (
-                <p className="text-sm text-muted-foreground">{description}</p>
+                <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>
             )}
         </header>
     );

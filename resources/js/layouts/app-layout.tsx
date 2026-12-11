@@ -1,8 +1,9 @@
+import { GlobalChatWidget } from '@/components/services/global-chat-widget';
+import { useSyncAppTheme } from '@/hooks/use-app-settings';
 import { useFlashToast } from '@/hooks/use-flash-toast';
+import { usePermission } from '@/hooks/use-permission';
 import AppLayoutTemplate from '@/layouts/app/app-sidebar-layout';
 import type { BreadcrumbItem } from '@/types';
-import { toast } from 'sonner';
-import { GlobalChatWidget } from '@/components/services/global-chat-widget';
 
 export default function AppLayout({
     breadcrumbs = [],
@@ -12,11 +13,13 @@ export default function AppLayout({
     children: React.ReactNode;
 }) {
     useFlashToast();
+    useSyncAppTheme();
+    const { can } = usePermission();
 
     return (
         <AppLayoutTemplate breadcrumbs={breadcrumbs}>
             {children}
-            <GlobalChatWidget />
+            {can('chat.manage') && <GlobalChatWidget />}
         </AppLayoutTemplate>
     );
 }

@@ -4,15 +4,19 @@ namespace App\Providers;
 
 use App\Actions\Fortify\CreateNewUser;
 use App\Actions\Fortify\ResetUserPassword;
+use App\Models\User;
+use App\Support\Permissions;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
+use Laravel\Fortify\Contracts\LoginResponse;
 use Laravel\Fortify\Features;
 use Laravel\Fortify\Fortify;
-use Laravel\Fortify\Contracts\LoginResponse;
 
 class FortifyServiceProvider extends ServiceProvider
 {
@@ -34,14 +38,22 @@ class FortifyServiceProvider extends ServiceProvider
         $this->configureRateLimiting();
 
         $this->app->singleton(LoginResponse::class, function () {
-            return new class implements LoginResponse {
+            return new class implements LoginResponse
+            {
                 public function toResponse($request)
                 {
+                    $user = auth()->user();
                     Inertia::flash('toast', [
                         'type' => 'success',
-                        'message' => 'Selamat datang kembali, ' . auth()->user()->name . '!',
+                        'message' => 'Selamat datang kembali, '.$user->name.'!',
                     ]);
-                    return redirect()->intended(config('fortify.home'));
+
+                    $homeUrl = Permissions::resolveHomeUrl($user);
+                    if ($user && $user->roles()->exists() && ! $user->can('dashboard.view')) {
+                        return redirect()->to($homeUrl);
+                    }
+
+                    return redirect()->intended($homeUrl);
                 }
             };
         });
@@ -54,6 +66,23 @@ class FortifyServiceProvider extends ServiceProvider
     {
         Fortify::resetUserPasswordsUsing(ResetUserPassword::class);
         Fortify::createUsersUsing(CreateNewUser::class);
+
+        Fortify::authenticateUsing(function (Request $request): ?User {
+            $email = Str::lower(trim((string) $request->input(Fortify::username())));
+            $user = User::where('email', $email)->first();
+
+            if (! $user || ! Hash::check((string) $request->input('password'), $user->password)) {
+                return null;
+            }
+
+            if (! $user->is_active) {
+                throw ValidationException::withMessages([
+                    Fortify::username() => ['Akun Anda telah dinonaktifkan. Silakan hubungi Administrator.'],
+                ]);
+            }
+
+            return $user;
+        });
     }
 
     /**

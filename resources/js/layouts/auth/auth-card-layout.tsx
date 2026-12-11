@@ -1,6 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
 import type { PropsWithChildren } from 'react';
-import { useFlashToast } from '@/hooks/use-flash-toast';
 import { home } from '@/routes';
 import { ShieldCheck, Cpu, Database, Laptop } from 'lucide-react';
 
@@ -13,7 +12,6 @@ export default function AuthCardLayout({
     title?: string;
     description?: string;
 }>) {
-    useFlashToast();
     const { name, storeBranding } = usePage<any>().props;
     const storeName: string = storeBranding?.name || name || 'Anugerah Computer';
     const logoPath: string | null = storeBranding?.logo_path || null;

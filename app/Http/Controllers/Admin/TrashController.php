@@ -8,6 +8,7 @@ use App\Models\Product;
 use App\Models\ServiceOrder;
 use App\Models\SparePart;
 use App\Models\User;
+use App\Support\ActivityLogger;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\RedirectResponse;
@@ -209,7 +210,7 @@ class TrashController extends Controller
         $productCount = Product::onlyTrashed()->count();
         $sparepartCount = SparePart::onlyTrashed()->count();
 
-        return Inertia::render('sampah/list', [
+        return Inertia::render('trash/index', [
             'trashItems' => $paginatedItems,
             'summary' => [
                 'total' => $pegawaiCount + $customerCount + $servisCount + $productCount + $sparepartCount,
@@ -237,6 +238,15 @@ class TrashController extends Controller
         switch ($type) {
             case 'pegawai':
                 $record = User::onlyTrashed()->findOrFail($id);
+
+                if ($record->hasRole('administrator') && ! $request->user()?->hasRole('administrator')) {
+                    Inertia::flash('toast', [
+                        'type' => 'error',
+                        'message' => 'Hanya Administrator yang dapat memulihkan akun Administrator.',
+                    ]);
+
+                    return back();
+                }
 
                 if (User::where('email', $record->email)->exists()) {
                     Inertia::flash('toast', [
@@ -318,6 +328,15 @@ class TrashController extends Controller
                 abort(404, 'Tipe data tidak dikenali sistem.');
         }
 
+        ActivityLogger::record(
+            'trash',
+            'restore',
+            $message,
+            $record ?? null,
+            ['type' => $type, 'id' => $id],
+            'info',
+        );
+
         Inertia::flash('toast', [
             'type' => 'success',
             'message' => $message,
@@ -337,6 +356,14 @@ class TrashController extends Controller
             switch ($type) {
                 case 'pegawai':
                     $record = User::onlyTrashed()->findOrFail($id);
+                    if ($record->hasRole('administrator') && ! $request->user()?->hasRole('administrator')) {
+                        Inertia::flash('toast', [
+                            'type' => 'error',
+                            'message' => 'Hanya Administrator yang dapat menghapus permanen akun Administrator.',
+                        ]);
+
+                        return back();
+                    }
                     $record->tokens()->delete();
                     $record->forceDelete();
                     $message = 'Data Pegawai telah dihapus secara permanen.';
@@ -344,18 +371,42 @@ class TrashController extends Controller
 
                 case 'customer':
                     $record = Customer::onlyTrashed()->findOrFail($id);
+                    if ($record->serviceOrders()->withTrashed()->exists() || $record->posTransactions()->exists() || $record->purchaseOrders()->withTrashed()->exists()) {
+                        Inertia::flash('toast', [
+                            'type' => 'error',
+                            'message' => 'Pelanggan tidak dapat dihapus permanen karena masih terhubung dengan riwayat servis, POS, atau trade-in.',
+                        ]);
+
+                        return back();
+                    }
                     $record->forceDelete();
                     $message = 'Data Pelanggan telah dihapus secara permanen.';
                     break;
 
                 case 'servis':
                     $record = ServiceOrder::onlyTrashed()->findOrFail($id);
+                    if ($record->transactions()->exists() || $record->warranty()->exists()) {
+                        Inertia::flash('toast', [
+                            'type' => 'error',
+                            'message' => 'Nota servis tidak dapat dihapus permanen karena masih terhubung dengan riwayat kas atau kartu garansi.',
+                        ]);
+
+                        return back();
+                    }
                     $record->forceDelete();
                     $message = 'Data Pesanan Servis telah dihapus secara permanen.';
                     break;
 
                 case 'product':
                     $record = Product::onlyTrashed()->with('images')->findOrFail($id);
+                    if ($record->posTransactionItems()->exists() || $record->onlineBookings()->withTrashed()->exists()) {
+                        Inertia::flash('toast', [
+                            'type' => 'error',
+                            'message' => 'Produk tidak dapat dihapus permanen karena masih terhubung dengan riwayat transaksi POS atau booking online.',
+                        ]);
+
+                        return back();
+                    }
                     $imagePaths = $record->images->pluck('image_path')->all();
                     if ($record->image_path) {
                         $imagePaths[] = $record->image_path;
@@ -371,6 +422,14 @@ class TrashController extends Controller
 
                 case 'sparepart':
                     $record = SparePart::onlyTrashed()->findOrFail($id);
+                    if ($record->serviceOrders()->withTrashed()->exists() || $record->posTransactionItems()->exists()) {
+                        Inertia::flash('toast', [
+                            'type' => 'error',
+                            'message' => 'Sparepart tidak dapat dihapus permanen karena masih tercatat pada riwayat nota servis atau transaksi POS.',
+                        ]);
+
+                        return back();
+                    }
                     $record->forceDelete();
                     $message = 'Data Sparepart telah dihapus secara permanen.';
                     break;
@@ -378,6 +437,15 @@ class TrashController extends Controller
                 default:
                     abort(404, 'Tipe data tidak dikenali sistem.');
             }
+
+            ActivityLogger::record(
+                'trash',
+                'force_delete',
+                $message,
+                null,
+                ['type' => $type, 'id' => $id],
+                'danger',
+            );
 
             Inertia::flash('toast', [
                 'type' => 'success',

@@ -2,14 +2,18 @@ import type { GlobalPageProps } from './global';
 
 export interface PosProduct {
     id: number;
+    variant_id?: number | null;
+    variant_label?: string | null;
     slug: string;
     name: string;
     brand?: string | null;
     selling_price: string;
+    stock?: number;
     image_path: string | null;
     ram: string | null;
     storage: string | null;
     processor?: string | null;
+    vga?: string | null;
     type: 'product';
 }
 
@@ -25,6 +29,7 @@ export interface PosSparepart {
 
 export interface CartItem {
     id: number;
+    variant_id?: number | null;
     type: 'product' | 'sparepart';
     name: string;
     price: number;

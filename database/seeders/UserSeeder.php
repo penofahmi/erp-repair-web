@@ -2,65 +2,72 @@
 
 namespace Database\Seeders;
 
-use Illuminate\Database\Seeder;
 use App\Models\User;
-use Spatie\Permission\Models\Role;
+use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
+use Spatie\Permission\Models\Role;
 
 class UserSeeder extends Seeder
 {
     public function run(): void
     {
         $administratorRole = Role::where('name', 'administrator')->first();
+        $kasirRole = Role::where('name', 'kasir')->first();
         $teknisiRole = Role::where('name', 'teknisi')->first();
-        $pegawaiRole = Role::where('name', 'pegawai')->first();
 
-        // Data awal untuk administrator
-        $administrator = User::factory()->create([
-            'name' => 'Peno',
-            'email' => 'penofahmi@gmail.com',
-            'phone_number' => '081234567890',
-            'password' => Hash::make('password'),
-            'is_active' => true,
-        ]);
-        if ($administratorRole) $administrator->assignRole($administratorRole);
+        $users = [
+            [
+                'email' => 'penofahmi@gmail.com',
+                'name' => 'Peno',
+                'phone_number' => '6281234567890',
+                'is_active' => true,
+                'role' => $administratorRole,
+            ],
+            [
+                'email' => 'teknisi@anugerah.com',
+                'name' => 'Putra Hermanto',
+                'phone_number' => '6281234567891',
+                'is_active' => true,
+                'role' => $teknisiRole,
+            ],
+            [
+                'email' => 'kasir@anugerah.com',
+                'name' => 'Gita',
+                'phone_number' => '6281234567892',
+                'is_active' => true,
+                'role' => $kasirRole,
+            ],
+            [
+                'email' => 'kasir2@anugerah.com',
+                'name' => 'Dewi',
+                'phone_number' => '6281234567893',
+                'is_active' => true,
+                'role' => $kasirRole,
+            ],
+            [
+                'email' => 'nonaktif@anugerah.com',
+                'name' => 'Rizky',
+                'phone_number' => '6281234567894',
+                'is_active' => false,
+                'role' => $kasirRole,
+            ],
+        ];
 
-        // Data awal untuk teknisi
-        $teknisi = User::factory()->create([
-            'name' => 'Putra Hermanto',
-            'email' => 'teknisi@anugerah.com',
-            'phone_number' => '081234567891',
-            'password' => Hash::make('password'),
-            'is_active' => true,
-        ]);
-        if ($teknisiRole) $teknisi->assignRole($teknisiRole);
+        foreach ($users as $item) {
+            $user = User::firstOrCreate(
+                ['email' => $item['email']],
+                [
+                    'name' => $item['name'],
+                    'phone_number' => $item['phone_number'],
+                    'password' => Hash::make('password'),
+                    'is_active' => $item['is_active'],
+                    'email_verified_at' => now(),
+                ]
+            );
 
-        // Data awal untuk pegawai/kasir
-        $pegawai = User::factory()->create([
-            'name' => 'Gita',
-            'email' => 'pegawai@anugerah.com',
-            'phone_number' => '081234567892',
-            'password' => Hash::make('password'),
-            'is_active' => true,
-        ]);
-        if ($pegawaiRole) $pegawai->assignRole($pegawaiRole);
-
-        $pegawai2 = User::factory()->create([
-            'name' => 'Dewi',
-            'email' => 'pegawai2@anugerah.com',
-            'phone_number' => '081234567893',
-            'password' => Hash::make('password'),
-            'is_active' => true,
-        ]);
-        if ($pegawaiRole) $pegawai2->assignRole($pegawaiRole);
-
-        $pegawai3 = User::factory()->create([
-            'name' => 'Rizky',
-            'email' => 'pegawai3@anugerah.com',
-            'phone_number' => '081234567894',
-            'password' => Hash::make('password'),
-            'is_active' => false,
-        ]);
-        if ($pegawaiRole) $pegawai3->assignRole($pegawaiRole);
+            if ($item['role'] && ! $user->hasRole($item['role']->name)) {
+                $user->assignRole($item['role']);
+            }
+        }
     }
 }

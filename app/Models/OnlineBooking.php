@@ -11,10 +11,11 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 #[Fillable([
     'booking_number',
     'product_id',
+    'product_variant_id',
     'customer_name',
     'customer_phone',
     'status',
-    'expires_at'
+    'expires_at',
 ])]
 class OnlineBooking extends Model
 {
@@ -31,5 +32,10 @@ class OnlineBooking extends Model
     public function product()
     {
         return $this->belongsTo(Product::class);
+    }
+
+    public function productVariant()
+    {
+        return $this->belongsTo(ProductVariant::class, 'product_variant_id');
     }
 }

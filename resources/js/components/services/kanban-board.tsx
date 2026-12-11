@@ -8,6 +8,7 @@ import { toast } from 'sonner';
 import { KanbanCard } from '@/components/services/kanban-card';
 import { ServiceProcessModal } from '@/components/services/service-process-modal';
 import { Badge } from '@/components/ui/badge';
+import { usePermission } from '@/hooks/use-permission';
 import type { ServiceListItem, TechnicianOption } from '@/types/service';
 
 const COLUMNS = [
@@ -66,6 +67,8 @@ export function KanbanBoard({
     available_spare_parts,
     technicians = [],
 }: KanbanBoardProps) {
+    const { can } = usePermission();
+    const canProcess = can('services.process');
     const [boardData, setBoardData] = useState<ServiceListItem[]>(services);
     const [selectedService, setSelectedService] = useState<ServiceListItem | null>(null);
     const [modalMode, setModalMode] = useState<'default' | 'fast_track_complete'>('default');
@@ -85,6 +88,11 @@ export function KanbanBoard({
         const { destination, source, draggableId } = result;
 
         if (!destination || (destination.droppableId === source.droppableId && destination.index === source.index)) {
+            return;
+        }
+
+        if (!canProcess) {
+            toast.error('Anda tidak memiliki izin untuk mengubah status servis.');
             return;
         }
 
@@ -110,21 +118,33 @@ export function KanbanBoard({
         }
 
         // Optimistic UI Update
+        const previousBoard = boardData;
         const updatedBoard = boardData.map(s => s.id === draggedService.id ? { ...s, status: newStatus } : s);
         setBoardData(updatedBoard);
 
+        let succeeded = false;
+
         // Eksekusi pembaruan ke backend
-        router.put(`/services/${draggedService.id}`, { 
+        router.put(`/services/${draggedService.id}`, {
             status: newStatus,
             is_full_update: false,
             send_wa: false, // JANGAN SPAM WA SAAT GESER KANBAN
         }, {
             preserveScroll: true,
-            onError: () => {
-                toast.error('Gagal memindah status secara otomatis. Silakan isi form operasional secara manual.');
-                setBoardData(services);
+            onSuccess: () => {
+                succeeded = true;
+            },
+            onError: (errors) => {
+                const msg = errors.status || Object.values(errors)[0] || 'Gagal memindah status secara otomatis. Silakan isi form operasional secara manual.';
+                toast.error(String(msg));
+                setBoardData(previousBoard);
                 setSelectedService(draggedService);
-            }
+            },
+            onFinish: () => {
+                if (!succeeded) {
+                    setBoardData(previousBoard);
+                }
+            },
         });
     };
 

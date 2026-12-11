@@ -41,6 +41,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
+import InputError from '@/components/ui/input-error';
 import { Label } from '@/components/ui/label';
 import Pagination from '@/components/ui/pagination';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -69,7 +70,7 @@ export function OnlineBookingTable({ bookings }: OnlineBookingTableProps) {
     const [cancelTarget, setCancelTarget] = useState<OnlineBooking | null>(null);
     const [completeTarget, setCompleteTarget] = useState<OnlineBooking | null>(null);
 
-    const { data, setData, patch, processing } = useForm({
+    const { data, setData, patch, processing, errors, clearErrors } = useForm({
         status: 'success',
         payment_method: 'cash' as 'cash' | 'transfer' | 'qris',
         discount: '0',
@@ -139,6 +140,7 @@ export function OnlineBookingTable({ bookings }: OnlineBookingTableProps) {
     };
 
     const openCompleteModal = (item: OnlineBooking) => {
+        clearErrors();
         setData({
             status: 'success',
             payment_method: 'cash',
@@ -189,7 +191,12 @@ export function OnlineBookingTable({ bookings }: OnlineBookingTableProps) {
                             </TableRow>
                         ) : (
                             bookings.data.map((item, index) => {
-                                const cleanPhone = (item.customer_phone || '').replace(/\D/g, '');
+                                const rawDigits = (item.customer_phone || '').replace(/\D/g, '');
+                                const cleanPhone = rawDigits.startsWith('0')
+                                    ? `62${rawDigits.slice(1)}`
+                                    : rawDigits.startsWith('8')
+                                      ? `62${rawDigits}`
+                                      : rawDigits;
                                 const rowNumber =
                                     (bookings.current_page - 1) * bookings.per_page + index + 1;
                                 const waText = encodeURIComponent(
@@ -412,6 +419,12 @@ export function OnlineBookingTable({ bookings }: OnlineBookingTableProps) {
                                         }
                                     />
                                 </div>
+                                {Number(data.discount || 0) > basePrice && (
+                                    <p className="text-xs text-destructive">
+                                        Diskon melebihi harga katalog ({formatCurrency(basePrice)}).
+                                    </p>
+                                )}
+                                <InputError message={errors.discount || errors.payment_method || errors.status} />
                             </div>
 
                             <div className="space-y-2">

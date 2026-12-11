@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { LogOut, Settings } from 'lucide-react';
+import { LogOut, UserCog } from 'lucide-react';
 import { UserInfo } from '@/components/dashboard/user-info';
 import {
     DropdownMenuGroup,
@@ -7,6 +7,7 @@ import {
     DropdownMenuLabel,
     DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
+import { useAppSettings } from '@/hooks/use-app-settings';
 import { useMobileNavigation } from '@/hooks/use-mobile-navigation';
 import { logout } from '@/routes';
 import { edit } from '@/routes/profile';
@@ -18,6 +19,7 @@ type Props = {
 
 export function UserMenuContent({ user }: Props) {
     const cleanup = useMobileNavigation();
+    const { t } = useAppSettings();
 
     const handleLogout = () => {
         cleanup();
@@ -40,8 +42,8 @@ export function UserMenuContent({ user }: Props) {
                         prefetch
                         onClick={cleanup}
                     >
-                        <Settings className="mr-2" />
-                        Pengaturan
+                        <UserCog className="mr-2" />
+                        {t('settings.account_menu', 'Pengaturan Profil')}
                     </Link>
                 </DropdownMenuItem>
             </DropdownMenuGroup>
@@ -55,7 +57,7 @@ export function UserMenuContent({ user }: Props) {
                     data-test="logout-button"
                 >
                     <LogOut className="mr-2" />
-                    Keluar
+                    {t('settings.logout', 'Keluar')}
                 </Link>
             </DropdownMenuItem>
         </>

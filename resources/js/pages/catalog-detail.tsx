@@ -7,6 +7,7 @@ import {
     Cpu,
     HardDrive,
     Laptop,
+    Layers,
     MapPin,
     MemoryStick,
     MessageCircle,
@@ -62,24 +63,61 @@ export default function CatalogDetailPage({
 }: CatalogDetailProps) {
     useFlashToast();
 
+    const variants = product.variants ?? [];
+    const defaultVariant =
+        variants.find((v) => v.stock_qty > 0) ?? variants[0] ?? null;
+
+    const [selectedVariantId, setSelectedVariantId] = useState<number | null>(
+        defaultVariant?.id ?? null,
+    );
     const [bookingLaptop, setBookingLaptop] = useState<LandingProduct | null>(null);
     const [copiedLink, setCopiedLink] = useState(false);
 
-    const isReady = product.status === 'ready';
-    const isBooked = product.status === 'booked';
+    const activeVariant =
+        variants.find((v) => v.id === selectedVariantId) ?? defaultVariant;
+    const hasMultipleVariants = variants.length > 1;
+
+    const activeStatus = activeVariant ? activeVariant.status : product.status;
+    const activeStockQty = activeVariant
+        ? activeVariant.stock_qty
+        : (product.stock_qty ?? (product.status === 'ready' ? 1 : 0));
+    const activePrice = activeVariant ? activeVariant.price : product.price;
+    const activeSpecs = activeVariant ? activeVariant.specs : product.specs;
+    const activeProcessor = activeVariant ? activeVariant.processor : product.processor;
+    const activeRam = activeVariant ? activeVariant.ram : product.ram;
+    const activeStorage = activeVariant ? activeVariant.storage : product.storage;
+    const activeVga = activeVariant ? activeVariant.vga : product.vga;
+    const activeNotes =
+        activeVariant?.condition_notes?.trim() || product.condition_notes?.trim() || '';
+
+    const isReady = activeStatus === 'ready';
+    const isBooked = activeStatus === 'booked';
     const storeName = store?.store_name || 'Anugerah Computer';
+
+    const buildBookingTarget = (): LandingProduct => ({
+        ...product,
+        price: activePrice,
+        specs: activeSpecs,
+        status: activeStatus,
+        selected_variant_id: activeVariant?.id ?? null,
+        selected_variant_label: hasMultipleVariants ? activeVariant?.label ?? null : null,
+    });
 
     const buildWhatsappOrderLink = () => {
         const waPhone = extractStoreWaPhone(store);
         const currentUrl =
             typeof window !== 'undefined' ? window.location.href : `/katalog/${product.slug}`;
+        const unitTitle =
+            hasMultipleVariants && activeVariant
+                ? `${product.name} (${activeVariant.label})`
+                : product.name;
 
         const message = [
             `Halo ${storeName}, saya tertarik dengan laptop berikut dari katalog website:`,
             '',
-            `Unit: *${product.name}*`,
-            `Harga: *${product.price}*`,
-            `Spek: ${product.specs}`,
+            `Unit: *${unitTitle}*`,
+            `Harga: *${activePrice}*`,
+            `Spek: ${activeSpecs}`,
             `Link: ${currentUrl}`,
             '',
             isReady
@@ -119,7 +157,7 @@ export default function CatalogDetailPage({
 
     const statusBadge = isReady ? (
         <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/15 px-3 py-1 text-xs font-bold text-emerald-300">
-            Tersedia (Ready)
+            {activeStockQty > 1 ? `Tersedia • ${activeStockQty} Unit` : 'Tersedia'}
         </span>
     ) : isBooked ? (
         <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/15 px-3 py-1 text-xs font-bold text-amber-300">
@@ -132,11 +170,11 @@ export default function CatalogDetailPage({
     );
 
     const specItems = [
-        { label: 'Merek / Brand', value: product.brand || '-', icon: Laptop },
-        { label: 'Prosesor', value: product.processor || '-', icon: Cpu },
-        { label: 'RAM', value: product.ram || '-', icon: MemoryStick },
-        { label: 'Penyimpanan', value: product.storage || '-', icon: HardDrive },
-        { label: 'VGA / Grafis', value: product.vga || '-', icon: Monitor },
+        { label: 'Merek', value: product.brand || '-', icon: Laptop },
+        { label: 'Prosesor', value: activeProcessor || '-', icon: Cpu },
+        { label: 'RAM', value: activeRam || '-', icon: MemoryStick },
+        { label: 'Penyimpanan', value: activeStorage || '-', icon: HardDrive },
+        { label: 'VGA', value: activeVga || '-', icon: Monitor },
         {
             label: 'Garansi Toko',
             value: product.warranty_days > 0 ? `${product.warranty_days} Hari` : 'Sesuai Kesepakatan',
@@ -231,12 +269,60 @@ export default function CatalogDetailPage({
                             <div className="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur-xl">
                                 <p className="text-xs font-medium text-zinc-400">Harga Cash Unit</p>
                                 <p className="mt-0.5 text-3xl font-black tracking-tight text-primary sm:text-4xl">
-                                    {product.price}
+                                    {activePrice}
                                 </p>
                                 <p className="mt-1.5 text-xs text-zinc-400">
                                     Sudah lulus Quality Control toko • Cek fisik sepuasnya sebelum bayar di tempat.
                                 </p>
                             </div>
+
+                            {hasMultipleVariants && (
+                                <div className="space-y-2.5 rounded-2xl border border-white/10 bg-white/5 p-4">
+                                    <div className="flex items-center justify-between">
+                                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-300 uppercase">
+                                            <Layers className="h-3.5 w-3.5 text-primary" />
+                                            Pilih Varian Spesifikasi
+                                        </span>
+                                        <span className="text-xs text-zinc-400">
+                                            {variants.length} pilihan
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-1 gap-2">
+                                        {variants.map((variant) => {
+                                            const isSelected = activeVariant?.id === variant.id;
+                                            const variantReady = variant.stock_qty > 0;
+                                            return (
+                                                <button
+                                                    key={variant.id}
+                                                    type="button"
+                                                    onClick={() => setSelectedVariantId(variant.id)}
+                                                    className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all ${
+                                                        isSelected
+                                                            ? 'border-primary bg-primary/15 ring-1 ring-primary/40'
+                                                            : 'border-white/10 bg-black/25 hover:border-white/25 hover:bg-white/5'
+                                                    } ${!variantReady ? 'opacity-65' : ''}`}
+                                                >
+                                                    <div className="min-w-0 flex-1">
+                                                        <p className="truncate text-sm font-semibold text-white">
+                                                            {variant.label}
+                                                        </p>
+                                                        <p className="mt-0.5 truncate text-xs text-zinc-400">
+                                                            {variantReady
+                                                                ? `Tersedia ${variant.stock_qty} unit`
+                                                                : variant.booked_qty > 0
+                                                                  ? 'Sedang di-booking'
+                                                                  : 'Terjual'}
+                                                        </p>
+                                                    </div>
+                                                    <span className="shrink-0 font-mono text-sm font-bold text-primary">
+                                                        {variant.price}
+                                                    </span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
                         {/* Panel Pemesanan Dual-Channel (Web Booking + WhatsApp) */}
@@ -250,7 +336,7 @@ export default function CatalogDetailPage({
                                     type="button"
                                     size="lg"
                                     disabled={!isReady}
-                                    onClick={() => setBookingLaptop(product)}
+                                    onClick={() => setBookingLaptop(buildBookingTarget())}
                                     className={
                                         isReady
                                             ? 'h-12 w-full cursor-pointer rounded-xl bg-primary font-bold text-primary-foreground shadow-[0_0_20px_-5px_rgba(var(--primary),0.5)] hover:bg-primary/90'
@@ -324,8 +410,8 @@ export default function CatalogDetailPage({
                                 Catatan Kondisi &amp; Kelengkapan
                             </div>
                             <p className="text-sm leading-relaxed whitespace-pre-wrap text-zinc-300">
-                                {product.condition_notes?.trim()
-                                    ? product.condition_notes
+                                {activeNotes
+                                    ? activeNotes
                                     : 'Unit sudah dicek fungsi layar, keyboard, baterai, port, dan charger oleh teknisi kami. Silakan hubungi WhatsApp atau datang langsung untuk uji coba fisik.'}
                             </p>
                         </div>
@@ -390,8 +476,12 @@ export default function CatalogDetailPage({
             <div className="fixed inset-x-0 bottom-0 z-40 border-t border-white/15 bg-zinc-950/95 px-4 py-3 backdrop-blur-xl lg:hidden">
                 <div className="mx-auto flex max-w-2xl items-center gap-2.5">
                     <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs text-zinc-400">{product.name}</p>
-                        <p className="text-base font-extrabold text-primary">{product.price}</p>
+                        <p className="truncate text-xs text-zinc-400">
+                            {hasMultipleVariants && activeVariant
+                                ? `${product.name} • ${activeVariant.label}`
+                                : product.name}
+                        </p>
+                        <p className="text-base font-extrabold text-primary">{activePrice}</p>
                     </div>
                     <Button
                         asChild
@@ -412,7 +502,7 @@ export default function CatalogDetailPage({
                         type="button"
                         size="sm"
                         disabled={!isReady}
-                        onClick={() => setBookingLaptop(product)}
+                        onClick={() => setBookingLaptop(buildBookingTarget())}
                         className={
                             isReady
                                 ? 'h-11 shrink-0 rounded-xl bg-primary px-4 font-bold text-primary-foreground hover:bg-primary/90'

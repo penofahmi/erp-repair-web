@@ -3,16 +3,29 @@
 namespace App\Http\Requests;
 
 use App\Enums\ServiceStatus;
+use App\Enums\WarrantyStatus;
 use App\Services\ServiceOrderService;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
+use Inertia\Inertia;
 
 class UpdateServiceOrderRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        return auth()->check();
+        if (! auth()->check()) {
+            return false;
+        }
+
+        // SOP Matriks RBAC:
+        // - Edit penuh data pelanggan, perangkat & tanggal membutuhkan `services.edit_full`
+        // - Pemrosesan progres operasional membutuhkan `services.process`
+        if ($this->boolean('is_full_update')) {
+            return auth()->user()->can('services.edit_full');
+        }
+
+        return auth()->user()->can('services.process');
     }
 
     public function rules(): array
@@ -80,49 +93,65 @@ class UpdateServiceOrderRequest extends FormRequest
                     return;
                 }
 
+                // Hindari ValueError bila status tidak lolos aturan Enum dasar
+                if ($validator->errors()->has('status')) {
+                    return;
+                }
+
                 $oldStatus = $serviceOrder->status->value;
-                $newStatus = $this->input('status');
+                $newStatus = (string) $this->input('status');
+                $newStatusEnum = ServiceStatus::tryFrom($newStatus);
+                if (! $newStatusEnum) {
+                    return;
+                }
 
                 // SOP 4.2: Proteksi Fisik Sparepart — Dilarang mengembalikan unit batal (RETURNED)
                 // jika masih ada sparepart terpasang di nota (wajib cabut fisik & hapus dari daftar).
-                if ($newStatus === ServiceStatus::RETURNED->value && $serviceOrder->spareParts()->exists()) {
-                    $count = $serviceOrder->spareParts()->count();
+                if ($newStatus === ServiceStatus::RETURNED->value && $serviceOrder->spareParts()->withTrashed()->exists()) {
+                    $count = $serviceOrder->spareParts()->withTrashed()->count();
                     $msg = "Masih ada {$count} sparepart terpasang pada nota ini. Cabut sparepart dari unit fisik lalu hapus dari daftar sparepart sebelum mengembalikan unit ke pelanggan.";
                     $validator->errors()->add('status', $msg);
-                    session()->flash('toast', [
-                        'type' => 'error',
-                        'message' => $msg,
-                    ]);
+                    if (! $this->expectsJson() && ! $this->is('api/*')) {
+                        Inertia::flash('toast', [
+                            'type' => 'error',
+                            'message' => $msg,
+                        ]);
+                    }
 
                     return;
                 }
 
-                // SOP 5.2: Refund saat pengembalian unit batal tidak boleh melebihi DP awal
+                // SOP 5.2: Refund saat pengembalian unit batal tidak boleh melebihi sisa DP setelah biaya cek
                 // (atau total bayar nota asal jika ini adalah tiket KLAIM GARANSI)
                 if ($newStatus === ServiceStatus::RETURNED->value) {
                     $dp = (float) $this->input('down_payment', $serviceOrder->down_payment ?? 0);
+                    $checkingFee = (float) $this->input('final_cost', $serviceOrder->final_cost ?? 0);
                     $refund = (float) $this->input('refund_amount', 0);
                     $linkedWarranty = ServiceOrderService::extractWarrantyFromComplaint($serviceOrder->complaint);
-                    $maxRefund = $linkedWarranty
-                        ? max($dp, ServiceOrderService::getRefundableAmountForWarranty($linkedWarranty))
-                        : $dp;
+                    $isEligibleWarranty = $linkedWarranty && $linkedWarranty->status !== WarrantyStatus::VOID;
+                    $maxNormalRefund = max(0, $dp - $checkingFee);
+                    $maxRefund = $isEligibleWarranty
+                        ? max($maxNormalRefund, ServiceOrderService::getRefundableAmountForWarranty($linkedWarranty))
+                        : $maxNormalRefund;
 
                     if ($refund > $maxRefund) {
                         $msg = $linkedWarranty
-                            ? 'Nominal refund garansi tidak boleh melebihi total pembayaran nota servis asal (Maks: Rp '.number_format($maxRefund, 0, ',', '.').').'
-                            : 'Nominal pengembalian dana (Refund) tidak boleh melebihi Uang Muka (DP) yang dibayarkan.';
+                            ? 'Nominal refund garansi tidak boleh melebihi sisa total pembayaran nota servis asal yang belum di-refund (Maks: Rp '.number_format($maxRefund, 0, ',', '.').').'
+                            : 'Nominal pengembalian dana (Refund) tidak boleh melebihi sisa DP setelah biaya pengecekan (Maks: Rp '.number_format($maxRefund, 0, ',', '.').').';
                         $validator->errors()->add('refund_amount', $msg);
-                        session()->flash('toast', [
-                            'type' => 'error',
-                            'message' => $msg,
-                        ]);
+                        if (! $this->expectsJson() && ! $this->is('api/*')) {
+                            Inertia::flash('toast', [
+                                'type' => 'error',
+                                'message' => $msg,
+                            ]);
+                        }
 
                         return;
                     }
                 }
 
-                // Jika status berubah dan user BUKAN administrator, jalankan validasi strict
-                if ($oldStatus !== $newStatus && ! $user->hasRole('administrator')) {
+                // Jika status berubah dan user tidak memiliki izin bypass status, jalankan validasi strict
+                if ($oldStatus !== $newStatus && ! $user->can('services.bypass_status')) {
                     $isValidTransition = false;
 
                     // Zona Operasional (waiting_checking -> completed): izinkan Forward Fast-Track.
@@ -181,7 +210,7 @@ class UpdateServiceOrderRequest extends FormRequest
                                 ServiceStatus::WAITING_CHECKING->value,
                                 ServiceStatus::WAITING_APPROVAL->value,
                                 ServiceStatus::APPROVED->value,
-                                ServiceStatus::IN_PROGRESS->value
+                                ServiceStatus::IN_PROGRESS->value,
                             ])) {
                                 $isValidTransition = true;
                             }
@@ -190,7 +219,7 @@ class UpdateServiceOrderRequest extends FormRequest
                             if (in_array($newStatus, [
                                 ServiceStatus::CANCELLED->value,
                                 ServiceStatus::IN_PROGRESS->value,
-                                ServiceStatus::COMPLETED->value
+                                ServiceStatus::COMPLETED->value,
                             ])) {
                                 $isValidTransition = true;
                             }
@@ -198,7 +227,7 @@ class UpdateServiceOrderRequest extends FormRequest
                         case ServiceStatus::TAKEN->value:
                             if (in_array($newStatus, [
                                 ServiceStatus::COMPLETED->value,
-                                ServiceStatus::IN_PROGRESS->value
+                                ServiceStatus::IN_PROGRESS->value,
                             ])) {
                                 $isValidTransition = true;
                             }
@@ -207,17 +236,18 @@ class UpdateServiceOrderRequest extends FormRequest
 
                     if (! $isValidTransition) {
                         $oldLabel = $serviceOrder->status->label();
-                        $newLabel = ServiceStatus::from($newStatus)->label();
+                        $newLabel = $newStatusEnum->label();
                         $validator->errors()->add(
                             'status',
                             "Transisi status tidak valid. Tidak bisa mengubah status dari '{$oldLabel}' menjadi '{$newLabel}' secara langsung."
                         );
 
-                        // Menambahkan sesi toast error manual karena form request redirect secara default
-                        session()->flash('toast', [
-                            'type' => 'error',
-                            'message' => "Transisi status tidak valid. Tidak bisa mengubah status dari '{$oldLabel}' menjadi '{$newLabel}' secara langsung.",
-                        ]);
+                        if (! $this->expectsJson() && ! $this->is('api/*')) {
+                            Inertia::flash('toast', [
+                                'type' => 'error',
+                                'message' => "Transisi status tidak valid. Tidak bisa mengubah status dari '{$oldLabel}' menjadi '{$newLabel}' secara langsung.",
+                            ]);
+                        }
                     }
                 }
             },

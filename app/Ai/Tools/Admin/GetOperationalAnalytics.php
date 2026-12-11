@@ -6,7 +6,10 @@ use App\Enums\ServiceStatus;
 use App\Models\PosTransactionItem;
 use App\Models\ServiceOrder;
 use Carbon\Carbon;
+use Carbon\CarbonInterface;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Laravel\Ai\Contracts\Tool;
 use Laravel\Ai\Tools\Request;
@@ -50,7 +53,7 @@ class GetOperationalAnalytics implements Tool
 
         $serviceQuery = ServiceOrder::query();
         if ($startDate) {
-            $serviceQuery->where('created_at', '>=', $startDate);
+            $serviceQuery->where('service_orders.created_at', '>=', $startDate);
         }
 
         if ($metric === 'busiest_days') {
@@ -111,7 +114,7 @@ class GetOperationalAnalytics implements Tool
     }
 
     /**
-     * @param  \Illuminate\Database\Eloquent\Builder<ServiceOrder>  $serviceQuery
+     * @param  Builder<ServiceOrder>  $serviceQuery
      */
     protected function buildBusiestDaysReport($serviceQuery, string $periodLabel): string
     {
@@ -177,7 +180,7 @@ class GetOperationalAnalytics implements Tool
     }
 
     /**
-     * @param  \Illuminate\Database\Eloquent\Builder<ServiceOrder>  $serviceQuery
+     * @param  Builder<ServiceOrder>  $serviceQuery
      */
     protected function buildTopIssuesReport($serviceQuery, string $periodLabel): string
     {
@@ -242,7 +245,7 @@ class GetOperationalAnalytics implements Tool
     }
 
     /**
-     * @param  \Illuminate\Database\Eloquent\Builder<ServiceOrder>  $serviceQuery
+     * @param  Builder<ServiceOrder>  $serviceQuery
      */
     protected function buildTechnicianReport($serviceQuery, string $periodLabel): string
     {
@@ -280,8 +283,32 @@ class GetOperationalAnalytics implements Tool
         return "KINERJA TEKNISI ({$periodLabel}):\n{$lines}";
     }
 
-    protected function buildTopSalesAndCustomersReport(?Carbon $startDate, string $periodLabel): string
+    protected function buildTopSalesAndCustomersReport(?CarbonInterface $startDate, string $periodLabel): string
     {
+        $partUsageQuery = DB::table('service_order_sparepart')
+            ->join('spare_parts', 'service_order_sparepart.spare_part_id', '=', 'spare_parts.id')
+            ->join('service_orders', 'service_order_sparepart.service_order_id', '=', 'service_orders.id')
+            ->whereNull('service_orders.deleted_at')
+            ->whereNotIn('service_orders.status', [ServiceStatus::CANCELLED->value, ServiceStatus::RETURNED->value]);
+        if ($startDate) {
+            $partUsageQuery->where('service_order_sparepart.created_at', '>=', $startDate);
+        }
+        $topServiceParts = $partUsageQuery
+            ->selectRaw('spare_parts.name, SUM(service_order_sparepart.quantity) as total_qty')
+            ->groupBy('spare_parts.id', 'spare_parts.name')
+            ->orderByDesc('total_qty')
+            ->take(5)
+            ->get();
+
+        $partLines = $topServiceParts->isEmpty()
+            ? '- Belum ada pemakaian sparepart servis.'
+            : $topServiceParts->map(fn ($r) => "- {$r->name}: {$r->total_qty} pcs")->implode("\n");
+
+        if (! $this->canViewFinance) {
+            return "ANALITIK PEMAKAIAN SPAREPART SERVIS ({$periodLabel}):\n{$partLines}\n\n"
+                .'Catatan RBAC: Data penjualan POS dan kontak pelanggan loyal hanya dapat diakses oleh Administrator/Pegawai.';
+        }
+
         $posQuery = PosTransactionItem::query()
             ->leftJoin('products', 'pos_transaction_items.product_id', '=', 'products.id')
             ->leftJoin('spare_parts', 'pos_transaction_items.spare_part_id', '=', 'spare_parts.id')
@@ -301,22 +328,6 @@ class GetOperationalAnalytics implements Tool
         $posLines = $topPosItems->isEmpty()
             ? '- Belum ada transaksi POS pada periode ini.'
             : $topPosItems->map(fn ($r) => "- {$r->item_name}: {$r->total_qty} terjual")->implode("\n");
-
-        $partUsageQuery = DB::table('service_order_sparepart')
-            ->join('spare_parts', 'service_order_sparepart.spare_part_id', '=', 'spare_parts.id');
-        if ($startDate) {
-            $partUsageQuery->where('service_order_sparepart.created_at', '>=', $startDate);
-        }
-        $topServiceParts = $partUsageQuery
-            ->selectRaw('spare_parts.name, SUM(service_order_sparepart.quantity) as total_qty')
-            ->groupBy('spare_parts.id', 'spare_parts.name')
-            ->orderByDesc('total_qty')
-            ->take(5)
-            ->get();
-
-        $partLines = $topServiceParts->isEmpty()
-            ? '- Belum ada pemakaian sparepart servis.'
-            : $topServiceParts->map(fn ($r) => "- {$r->name}: {$r->total_qty} pcs")->implode("\n");
 
         $custQuery = ServiceOrder::query()
             ->join('customers', 'service_orders.customer_id', '=', 'customers.id');
@@ -343,7 +354,7 @@ class GetOperationalAnalytics implements Tool
     /**
      * Menghitung distribusi hari dalam seminggu (Senin–Minggu) yang kompatibel MySQL & SQLite.
      *
-     * @param  \Illuminate\Support\Collection<int, mixed>  $timestamps
+     * @param  Collection<int, mixed>  $timestamps
      * @return array<string, int>
      */
     protected function computeDayOfWeekCounts($timestamps): array
